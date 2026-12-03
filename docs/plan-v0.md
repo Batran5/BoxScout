@@ -74,3 +74,11 @@ Artifacts go in `outputs/<clip_stem>/`: `00_meta.json`, `01_detections.json`, `0
 - `uv run pytest -m slow`: end-to-end on a generated clip; every artifact exists and validates.
 - `uv run python -m src.evaluate`: precision/recall per boxer against the Evaluation set.
 - Manual: watch each stage's mp4 on a real clip, and check that every Evidence clip actually shows the Habit it claims.
+
+## Findings log
+- **2026-12-03, M1 on Harmony4D MMA (test/15_mma4, cam16, 741 frames at 20 fps, 1080p).** Run `python -m src.eval_tracks outputs/h4d_mma4_cam16/02_tracks.json data/clips/h4d_mma4_cam16.gt.json` to reproduce.
+  - YOLOX-tiny finds each fighter in 96–97% of frames (27.6 fps on CPU at 1080p).
+  - ByteTrack splits each fighter over 4–5 IDs with 5–8 switches, and one ID swaps between the fighters. 9 of 11 switches happen during or right after heavy overlap (box IoU ≥ 0.4).
+  - **Cause:** when the fighters fully overlap, the detector returns one merged box (NMS suppresses the second). The tracker follows the merged box, and when they separate, position alone can't tell who is who.
+  - **Implication for M2:** re-linking by position only (grilling Q12) isn't enough once the boxers overlap. M2 needs an identity cue that survives overlap (decision pending).
+  - Caveat: MMA grappling overlaps far more than boxing clinches do.
