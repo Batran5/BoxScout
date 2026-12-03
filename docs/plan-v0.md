@@ -1,0 +1,75 @@
+# BoxScout v0: pipeline plan (revised after review, 2026-12-03)
+
+Terms in **bold** are defined in [GLOSSARY.md](../GLOSSARY.md). Scope decision: [ADR 0001](adr/0001-v0-gym-footage-single-subject.md).
+
+## Goal
+One gym clip in → pose overlay video, a per-round + pooled habit stats JSON, and **Evidence clips** for each **Flag** out. Off-the-shelf models only, no training. Runs offline on CPU (GPU optional).
+
+## Scope (v0)
+- Footage must follow the **Capture protocol**: fixed camera, side-on, whole ring in frame, ≥50 fps. Footage that breaks it still runs, but gets `protocol_warnings` and no Flags.
+- One **Subject** and one **Opponent** per clip, both picked by hand from the track IDs. Nobody else in frame is analysed.
+- A **Punch** is a thrown attempt. Not covered: whether it landed, punch type, or out-of-range punches (v1). Expect hooks and uppercuts to be under-counted.
+- Events are stored as left/right. **Stance** comes from a CLI flag, and **Lead/Rear hand** is derived from it.
+
+## Stack
+- **rtmlib** (ONNX Runtime): YOLOX-m person detector + RTMPose body (COCO-17). Ultralytics is avoided (AGPL) and so is MMPose (Windows build problems).
+- **supervision.ByteTrack** for tracking.
+- `opencv-contrib-python` (rtmlib needs it; never install `opencv-python` alongside it), numpy, pytest. Managed with uv.
+
+## Pipeline & rules
+1. **Detect + track**: person boxes go to ByteTrack, giving track IDs.
+2. **Select**: `--subject ID --opponent ID`. Broken tracks are re-linked by nearest position. Frames where the two boxes overlap heavily become **Identity-uncertain frames**: greyed out on the overlay and excluded from findings.
+3. **Pose**: RTMPose on the two selected boxes. Keypoints with confidence < 0.3 are masked (NaN), not filled in.
+4. **Normalise**: **Body scale** = one median upright torso length per boxer per clip. The per-frame torso length is only used to mark frames unreliable. **Visibility coverage** is recorded per hand.
+5. **Punch events**: the wrist moves away from the same-side shoulder fast enough (in Body scale/s) and the elbow opens past ~150°, then the arm retracts. Each event stores the hand, its peak frame, reach, and inter-boxer distance.
+6. **Habits for each Punch** (yes/no):
+   - **Return drop**: the punching hand is **Guard down** (wrist below the shoulder line) for ≥ ~100 ms within 0.5 s after the Punch retracts.
+   - **Opposite drop**: the other hand is Guard down during the Punch.
+   - Continuous guard height relative to the nose is reported too, as a mean with a CI.
+7. **Stats**:
+   - Habit rates use a Wilson 95% CI. Means use a block bootstrap (1 s blocks).
+   - Flag a Habit only when the pooled rounds give n ≥ 30 for that hand, the Wilson lower bound is ≥ 0.5, that hand's pooled coverage is ≥ 60%, and there are no blocking protocol warnings.
+   - If a Habit doesn't qualify, its result is `insufficient_evidence` or `insufficient_visibility`.
+   - Per-round tables are descriptive only.
+8. **Distance**: hip midpoints, divided by the mean Body scale. Descriptive only (a distribution per round, plus the value at each Punch).
+9. **Evidence clips**: ±1.5 s around each instance of a flagged Habit, at most 10 per Habit.
+
+Rounds come from `--rounds 0:00-3:00,4:00-7:00`. Without it, the whole clip is round 1.
+
+## File layout
+```
+pyproject.toml
+src/
+  run.py            # CLI: python -m src.run <clip> --subject --opponent [--stance] [--rounds] [--force] [--device]
+  config.py         # every threshold in one dataclass
+  artifacts.py      # outputs/<clip_stem>/ paths, JSON I/O, per-stage cache
+  video.py          # frame iterator, metadata, writer, clip cutting
+  detect.py  track.py  select_boxers.py  pose.py
+  keypoints.py      # COCO-17 indices, Body scale, masking, coverage
+  events.py         # Punch detection
+  features.py       # Guard down, Return/Opposite drop, distance
+  stats.py          # Wilson, bootstrap, pooling, Flag gating
+  render.py         # overlays
+  report.py         # stats JSON + Evidence clips
+  label.py          # keyboard labeller for the Evaluation set
+  evaluate.py       # precision/recall of Punch events vs labels
+tests/              # synthetic skeleton/track unit tests; one slow end-to-end smoke test
+data/labels/        # Evaluation set CSVs: time_s, boxer, hand (git-ignored with the rest of data/)
+```
+
+Artifacts go in `outputs/<clip_stem>/`: `00_meta.json`, `01_detections.json`, `02_tracks.json/.mp4`, `03_boxers.json/.mp4`, `04_poses.jsonl` + `04_pose_overlay.mp4`, `05_features.jsonl`, `06_events.json`, `07_stats.json`, `overlay.mp4`, `evidence/<habit>/<n>.mp4`.
+
+## Milestones
+- **M0 Scaffold**: finish `uv sync` (it was interrupted, so rtmlib isn't installed yet), CLI skeleton, video I/O. *Done when* `uv run python -m src.run clip.mp4` writes `00_meta.json` (including protocol warnings) plus a re-encoded copy of the clip.
+- **M1 Detect + track**: *Done when* `02_tracks.mp4` shows a stable ID on each person.
+- **M2 Select**: Subject/Opponent picked by flag, re-linking, identity-uncertain frames. *Done when* `03_boxers.mp4` shows only the two boxers and their IDs survive a clinch.
+- **M3 Pose**: skeleton overlay, Body scale, coverage. Deliverable #1.
+- **M3.5 Labeller**: `python -m src.label <clip>`: L/R keys mark Punches, space pauses, ← steps back, output goes to CSV. Start building the Evaluation set (≥200 Punches, ≥2 Subjects).
+- **M4 Events + Habits**: tune thresholds on boxer 1 and report precision/recall on boxer 2. *Done when* both are ≥ 0.7 on the boxer the thresholds weren't tuned on.
+- **M5 Report**: pooled stats, Flags, Evidence clips, warnings. Deliverable #2.
+
+## Verification
+- `uv run pytest`: synthetic tests with known answers (a scripted jab gives 1 Punch; a scripted dropped right hand gives Opposite drop = yes), Wilson bounds checked against reference values, and Flag gating checked at the edges (n = 29 vs 30, coverage 59% vs 60%).
+- `uv run pytest -m slow`: end-to-end on a generated clip; every artifact exists and validates.
+- `uv run python -m src.evaluate`: precision/recall per boxer against the Evaluation set.
+- Manual: watch each stage's mp4 on a real clip, and check that every Evidence clip actually shows the Habit it claims.

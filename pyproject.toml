@@ -1,0 +1,27 @@
+[project]
+name = "boxscout"
+version = "0.0.1"
+description = "Boxing video -> pose overlay + habit stats + evidence clips. Offline, off-the-shelf models."
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "numpy>=1.26",
+    "opencv-contrib-python>=4.9",  # rtmlib requires contrib; don't also add opencv-python (both own cv2)
+    "onnxruntime>=1.18",
+    "rtmlib>=0.0.13",
+    "supervision>=0.22",
+]
+
+[project.optional-dependencies]
+gpu = ["onnxruntime-gpu>=1.18"]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+markers = ["slow: end-to-end tests that need model downloads"]
+addopts = "-m 'not slow'"
