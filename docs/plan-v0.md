@@ -13,7 +13,7 @@ One gym clip in → pose overlay video, a per-round + pooled habit stats JSON, a
 - Events are stored as left/right. **Stance** comes from a CLI flag, and **Lead/Rear hand** is derived from it.
 
 ## Stack
-- **rtmlib** (ONNX Runtime): YOLOX person detector + RTMPose body (COCO-17). Ultralytics is avoided (AGPL) and so is MMPose (Windows build problems).
+- **rtmlib** (ONNX Runtime): YOLOX person detector + RTMPose body (COCO-17, Body7 weights; `--pose s|m|x`, default m at ~40 ms/frame for both boxers on this CPU). Ultralytics is avoided (AGPL) and so is MMPose (Windows build problems).
   - The detector defaults to **YOLOX-tiny** (~85 ms/frame on this CPU, so about 15 min per 3-min round at 60 fps). `--det m` is about 7x slower and more accurate. There's no CUDA GPU on the dev machine.
 - **ByteTrack written in-house** (`src/track.py`, numpy + scipy). supervision dropped ByteTrack in 0.32, and the `trackers` package would add yet another OpenCV requirement.
 - rtmlib installs both `opencv-contrib-python` and `opencv-python` at the same version. numpy, scipy, pytest. Managed with uv.
@@ -25,8 +25,8 @@ One gym clip in → pose overlay video, a per-round + pooled habit stats JSON, a
    - **Re-linking**: whenever a track breaks or the boxers separate after an overlap, assign each surviving or new track to Subject/Opponent by closest appearance profile (Bhattacharyya distance). Position continuity only breaks ties. This replaces position-only re-linking, which failed on real footage (see Findings log).
    - **Identity-uncertain frames**: frames where the two boxes overlap heavily are greyed out on the overlay and excluded from findings, as before.
    - If the two profiles are too similar to tell apart (e.g. matching kit), add a `similar_appearance` warning and fall back to position.
-3. **Pose**: RTMPose on the two selected boxes. Keypoints with confidence < 0.3 are masked (NaN), not filled in.
-4. **Normalise**: **Body scale** = one median upright torso length per boxer per clip. The per-frame torso length is only used to mark frames unreliable. **Visibility coverage** is recorded per hand.
+3. **Pose**: RTMPose on the two selected boxes. Keypoints with confidence < 0.3 are masked (NaN), not filled in. Identity-uncertain frames are skipped (their boxes may be the wrong boxer).
+4. **Normalise**: **Body scale** = one median upright torso length per boxer per clip (torso = hip centre to shoulder centre, upright = within 30° of vertical; fewer than 20 upright frames falls back to all frames with a warning). A frame is unreliable when its torso length is more than 35% off Body scale. **Visibility coverage** is recorded per hand (shoulder, elbow and wrist all visible), per round and pooled, over all frames and over identity-certain frames.
 5. **Punch events**: the wrist moves away from the same-side shoulder fast enough (in Body scale/s) and the elbow opens past ~150°, then the arm retracts. Each event stores the hand, its peak frame, reach, and inter-boxer distance.
 6. **Habits for each Punch** (yes/no):
    - **Return drop**: the punching hand is **Guard down** (wrist below the shoulder line) for ≥ ~100 ms within 0.5 s after the Punch retracts.
@@ -63,7 +63,7 @@ tests/              # synthetic skeleton/track unit tests; one slow end-to-end s
 data/labels/        # Evaluation set CSVs: time_s, boxer, hand (git-ignored with the rest of data/)
 ```
 
-Artifacts go in `outputs/<clip_stem>/`: `00_meta.json`, `01_detections.json`, `02_tracks.json/.mp4`, `03_boxers.json/.mp4`, `04_poses.jsonl` + `04_pose_overlay.mp4`, `05_features.jsonl`, `06_events.json`, `07_stats.json`, `overlay.mp4`, `evidence/<habit>/<n>.mp4`.
+Artifacts go in `outputs/<clip_stem>/`: `00_meta.json`, `01_detections.json`, `02_tracks.json/.mp4`, `03_boxers.json/.mp4`, `04_poses.jsonl` + `04_pose_summary.json` + `04_pose_overlay.mp4`, `05_features.jsonl`, `06_events.json`, `07_stats.json`, `overlay.mp4`, `evidence/<habit>/<n>.mp4`.
 
 ## Milestones
 - **M0 Scaffold**: finish `uv sync` (it was interrupted, so rtmlib isn't installed yet), CLI skeleton, video I/O. *Done when* `uv run python -m src.run clip.mp4` writes `00_meta.json` (including protocol warnings) plus a re-encoded copy of the clip.
@@ -72,7 +72,7 @@ Artifacts go in `outputs/<clip_stem>/`: `00_meta.json`, `01_detections.json`, `0
   - each fighter is ≥95% one identity
   - zero Subject/Opponent swaps
   - `03_boxers.mp4` shows only the two fighters
-- **M3 Pose**: skeleton overlay, Body scale, coverage. Deliverable #1.
+- **M3 Pose**: skeleton overlay, Body scale, coverage. Deliverable #1. *Done* (2026-12-04): see Findings log.
 - **M3.5 Labeller**: `python -m src.label <clip>`: L/R keys mark Punches, space pauses, ← steps back, output goes to CSV. Start building the Evaluation set (≥200 Punches, ≥2 Subjects).
 - **M4 Events + Habits**: tune thresholds on boxer 1 and report precision/recall on boxer 2. *Done when* both are ≥ 0.7 on the boxer the thresholds weren't tuned on.
 - **M5 Report**: pooled stats, Flags, Evidence clips, warnings. Deliverable #2.
@@ -109,3 +109,14 @@ Artifacts go in `outputs/<clip_stem>/`: `00_meta.json`, `01_detections.json`, `0
     - profiles taken at the moment the IDs were read, then refined from confident segments
   - **Uncertain share is high (33–58%)** because this is MMA: the fighters are tangled most of the clip. Expect far less in boxing.
   - **Not met:** zero swaps on the two never-used cameras (one short episode each). The M2 done-test was defined on cam16, where it is met. Treat swaps on new footage as possible and keep watching the Evaluation set.
+- **2026-12-04, M3 pose on Harmony4D MMA** (cam16 and cam04, RTMPose-m, seeds as in M2):
+
+  | camera | Body scale S / O (px) | arm coverage L/R, all frames (S) | arm coverage L/R, identity-certain (S) | unreliable frames S / O |
+  |---|---|---|---|---|
+  | cam16 | 104.6 / 115.4 | 50% / 49% | 100% / 97% | 36 / 1 |
+  | cam04 | 104.0 / 105.8 | 66% / 65% | 99% / 98% | 38 / 0 |
+
+  - Overlay checked by eye: skeletons follow both fighters; the unreliable frames are the Subject rolling on the floor (torso foreshortened), drawn thin.
+  - Speed: RTMPose-m ~40 ms/frame for both boxers (s: ~22 ms), less than half of detection's cost.
+  - **Coverage over all frames is low because of identity-uncertain frames** (clinches are skipped), which is MMA-specific.
+  - **Caveat: the 0.3 threshold masks only ~1% of joints.** RTMPose stays confident on joints it can't really see, so identity-certain coverage near 100% is optimistic. If M4 shows wrong wrists on occluded arms, raise `pose_kpt_thr` or add a jump check before trusting coverage for Flag gating.

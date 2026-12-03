@@ -38,6 +38,36 @@ IDENTITY_COLORS = {"subject": (80, 220, 80), "opponent": (0, 140, 255)}  # BGR: 
 IDENTITY_LABELS = {"subject": "SUBJECT", "opponent": "OPPONENT"}
 
 
+def draw_skeleton(frame: np.ndarray, kpts: np.ndarray, color: tuple[int, int, int], dim: bool = False) -> np.ndarray:
+    """Draw a COCO-17 skeleton in place. NaN (masked) points and their bones are skipped, never guessed.
+    dim=True draws thin lines (frame marked unreliable)."""
+    from src.keypoints import SKELETON
+
+    t = 1 if dim else 3
+    for a, b in SKELETON:
+        pa, pb = kpts[a], kpts[b]
+        if np.isnan(pa).any() or np.isnan(pb).any():
+            continue
+        cv2.line(frame, (int(pa[0]), int(pa[1])), (int(pb[0]), int(pb[1])), color, t, cv2.LINE_AA)
+    for p in kpts:
+        if not np.isnan(p).any():
+            cv2.circle(frame, (int(p[0]), int(p[1])), 2 if dim else 4, (255, 255, 255), -1, cv2.LINE_AA)
+    return frame
+
+
+def draw_poses(frame: np.ndarray, boxer_rec: dict, pose_rec: dict) -> np.ndarray:
+    """Identity boxes (03 style) plus each boxer's skeleton in their identity colour."""
+    from src.pose import kpts_from_record
+
+    out = draw_identities(frame, boxer_rec)
+    for ident in ("subject", "opponent"):
+        r = pose_rec.get(ident)
+        k = kpts_from_record(r)
+        if k is not None:
+            draw_skeleton(out, k, IDENTITY_COLORS[ident], dim=not r["reliable"])
+    return out
+
+
 def draw_identities(frame: np.ndarray, rec: dict) -> np.ndarray:
     """Subject/Opponent boxes. Identity-uncertain frames are greyed out with a banner."""
     out = frame.copy()

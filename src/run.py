@@ -1,22 +1,25 @@
-"""BoxScout CLI: python -m src.run <clip> [--subject ID --opponent ID] [--rounds ...] [--det tiny|m] [--force]
+"""BoxScout CLI: python -m src.run <clip> [--subject ID --opponent ID] [--rounds ...] [--det tiny|m] [--pose s|m|x] [--force]
 
 Stages so far:
   ingest  -> 00_meta.json, 00_reencoded.mp4   (probe, Capture-protocol warnings, rounds)
   detect  -> 01_detections.json               (people boxes + scores per frame)
   track   -> 02_tracks.json, 02_tracks.mp4    (ByteTrack IDs; pick Subject/Opponent from here)
   select  -> 03_boxers.json, 03_boxers.mp4    (Subject/Opponent across overlaps; needs --subject/--opponent)
+  pose    -> 04_poses.jsonl, 04_pose_summary.json, 04_pose_overlay.mp4  (RTMPose, Body scale, coverage)
 A stage skips itself when its artifacts exist, unless --force is given or an earlier stage re-ran.
 """
 
 import argparse
 import dataclasses
 import sys
+import json
 import time
 from pathlib import Path
 
 from src.artifacts import ClipArtifacts
-from src.config import DET_MODELS, Config
-from src.render import draw_frame_index, draw_identities, draw_tracks
+from src.config import DET_MODELS, POSE_MODELS, Config
+from src.pose import analyse, estimate
+from src.render import draw_frame_index, draw_identities, draw_poses, draw_tracks
 from src.select_boxers import select
 from src.track import ByteTracker, summarize
 from src.video import VideoMeta, iter_frames, probe, video_writer
@@ -28,6 +31,9 @@ TRACKS = "02_tracks.json"
 TRACKS_VIDEO = "02_tracks.mp4"
 BOXERS = "03_boxers.json"
 BOXERS_VIDEO = "03_boxers.mp4"
+POSES = "04_poses.jsonl"
+POSE_SUMMARY = "04_pose_summary.json"
+POSE_VIDEO = "04_pose_overlay.mp4"
 
 
 def parse_timestamp(s: str) -> float:
@@ -215,6 +221,57 @@ def stage_select(art: ClipArtifacts, meta: dict, tracks: dict, subject: int, opp
     return out, True
 
 
+def make_pose_estimator(cfg: Config, device: str):
+    from src.pose import PoseEstimator
+
+    url, input_size = POSE_MODELS[cfg.pose_model]
+    return PoseEstimator(url, input_size, device)
+
+
+def stage_pose(art: ClipArtifacts, meta: dict, boxers: dict, cfg: Config, device: str, force: bool) -> tuple[dict, bool]:
+    key = {"model": cfg.pose_model, "kpt_thr": cfg.pose_kpt_thr, "seeds": boxers["seeds"],
+           "seed_frame": boxers["seed_frame"]}
+    if not force and art.exists(POSES, POSE_SUMMARY, POSE_VIDEO):
+        cached = art.read_json(POSE_SUMMARY)
+        if cached.get("cache_key") == key:
+            print(f"[pose] cached: {art.path(POSE_SUMMARY)}")
+            return cached, False
+
+    fps = meta["video"]["fps"]
+    bframes = boxers["frames"]
+    estimator = make_pose_estimator(cfg, device)
+    prog = _Progress("pose", len(bframes))
+    raw = estimate(bframes, iter_frames(art.clip), estimator, cfg.pose_kpt_thr, prog.tick)
+    records, summary = analyse(raw, bframes, meta["rounds"], fps, cfg)
+    summary["cache_key"] = key
+
+    tmp = art.path(POSES).with_suffix(".jsonl.tmp")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        for r in records:
+            fh.write(json.dumps(r, separators=(",", ":")) + "\n")
+    tmp.replace(art.path(POSES))
+
+    v = meta["video"]
+    with video_writer(art.path(POSE_VIDEO), fps, (v["width"], v["height"])) as w:
+        for i, frame in iter_frames(art.clip):
+            if i >= len(records):
+                break
+            w.write(draw_frame_index(draw_poses(frame, bframes[i], records[i]), i, fps))
+    art.write_json(POSE_SUMMARY, summary)  # last: its presence means the stage finished
+
+    for ident in ("subject", "opponent"):
+        bs = summary["body_scale"][ident]
+        cov = summary["coverage"][ident]["pooled"]
+        print(f"[pose] {ident}: Body scale {bs['px']} px ({bs['upright_frames']} upright frames), "
+              f"arm coverage L {cov['left']['of_frames']:.0%} / R {cov['right']['of_frames']:.0%} of frames "
+              f"(L {cov['left']['of_certain']:.0%} / R {cov['right']['of_certain']:.0%} of identity-certain), "
+              f"{summary['unreliable_frames'][ident]} unreliable frames")
+    for wmsg in summary["warnings"]:
+        print(f"[pose] warning: {wmsg}")
+    print(f"[pose] -> {art.path(POSE_VIDEO)}")
+    return summary, True
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m src.run", description=__doc__.splitlines()[0])
     ap.add_argument("clip", type=Path)
@@ -226,6 +283,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--outputs", type=Path, default=Path("outputs"))
     ap.add_argument("--det", choices=sorted(DET_MODELS), default=Config.det_model,
                     help="person detector size: tiny (fast, default) or m (more accurate, ~7x slower on CPU)")
+    ap.add_argument("--pose", choices=sorted(POSE_MODELS), default=Config.pose_model,
+                    help="RTMPose size: s (fast), m (default) or x (most accurate, slow on CPU)")
     ap.add_argument("--device", default="cpu", help="cpu or cuda (cuda needs the [gpu] extra)")
     ap.add_argument("--force", action="store_true", help="recompute stages even if artifacts exist")
     args = ap.parse_args(argv)
@@ -239,7 +298,7 @@ def main(argv: list[str] | None = None) -> int:
 
     art = ClipArtifacts(args.clip, args.outputs)
     try:
-        cfg = dataclasses.replace(Config(), det_model=args.det)
+        cfg = dataclasses.replace(Config(), det_model=args.det, pose_model=args.pose)
         meta, ran = stage_ingest(art, args.rounds, cfg, args.force)
         detections, ran = stage_detect(art, meta, cfg, args.device, args.force or ran)
         tracks, ran = stage_track(art, meta, detections, cfg, args.force or ran)
@@ -247,7 +306,8 @@ def main(argv: list[str] | None = None) -> int:
             print("[select] skipped: watch 02_tracks.mp4, then re-run with --subject ID --opponent ID "
                   "(pick IDs from a moment the two boxers are apart)")
         else:
-            stage_select(art, meta, tracks, args.subject, args.opponent, args.at, args.force or ran)
+            boxers, ran = stage_select(art, meta, tracks, args.subject, args.opponent, args.at, args.force or ran)
+            stage_pose(art, meta, boxers, cfg, args.device, args.force or ran)
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2

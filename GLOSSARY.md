@@ -58,6 +58,10 @@ _Avoid_: Highlight, replay
 One fixed size for each boxer in each clip (their typical upright torso length), used as the unit for distances and heights.
 _Avoid_: Torso units per frame, pixels
 
+**Visibility coverage**:
+For one hand of one boxer, the share of frames where that arm's shoulder, elbow and wrist are all confidently seen. It is reported over every frame in the rounds, and over identity-certain frames only.
+_Avoid_: Detection rate, confidence
+
 **Identity-uncertain frame**:
 A frame where the Subject and Opponent overlap so much that they could be swapped. It is excluded from all findings.
 _Avoid_: Clinch frame (a clinch is the cause, not the definition)
