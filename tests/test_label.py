@@ -1,0 +1,153 @@
+"""Labeller: session logic driven by scripted commands, CSV round trip, and the UI loop with a fake window."""
+
+import cv2
+import numpy as np
+import pytest
+
+from src import label
+from src.label import KEYMAP, LabelSession, Mark, load_labels, save_labels
+from tests.test_cli_tracking import two_boxer_clip
+
+
+def session(n=600, fps=60.0, **kw):
+    return LabelSession(n_frames=n, fps=fps, **kw)
+
+
+def run(s, *cmds):
+    for c in cmds:
+        s.command(c)
+    return s
+
+
+def test_marks_are_stored_sorted_and_not_duplicated():
+    s = session()
+    s.frame = 100
+    run(s, "right")
+    s.frame = 40
+    run(s, "left", "left")  # second press on the same frame is ignored
+    assert s.marks == [Mark(40, "left"), Mark(100, "right")]
+    assert "already marked" in s.message
+
+
+def test_stepping_pauses_and_clamps_to_the_clip():
+    s = run(session(n=100), "toggle")
+    assert s.playing
+    run(s, "back")
+    assert not s.playing and s.frame == 0
+    run(s, "fwd1s", "fwd1s")
+    assert s.frame == 99  # 120 frames forward, clamped to the last frame
+    run(s, "toggle")
+    assert not s.playing  # can't play from the last frame
+
+
+def test_playback_advances_and_stops_at_the_end():
+    s = run(session(n=3), "toggle")
+    for _ in range(5):
+        s.tick()
+    assert s.frame == 2 and not s.playing
+
+
+def test_undo_skips_marks_already_deleted():
+    s = session()
+    s.frame = 10
+    run(s, "left")
+    s.frame = 50
+    run(s, "right")
+    run(s, "delete")  # removes the right at 50 (nearest)
+    assert s.marks == [Mark(10, "left")]
+    run(s, "undo")  # the right is gone already, so undo removes the left
+    assert s.marks == []
+    run(s, "undo")
+    assert s.message == "nothing to undo"
+
+
+def test_delete_only_reaches_marks_within_a_quarter_second():
+    s = session()
+    s.frame = 10
+    run(s, "left")
+    s.frame = 10 + 16  # 0.27 s away at 60 fps
+    run(s, "delete")
+    assert s.marks == [Mark(10, "left")] and "no mark" in s.message
+
+
+def test_speed_steps_through_presets():
+    s = session(speed=0.5)
+    run(s, "faster", "faster", "faster")
+    assert s.speed == 1.0
+    run(s, "slower", "slower", "slower", "slower", "slower")
+    assert s.speed == 0.1
+
+
+def test_csv_round_trip_and_resume(tmp_path):
+    p = tmp_path / "labels" / "clip.subject.csv"
+    marks = [Mark(120, "right"), Mark(30, "left")]
+    save_labels(p, marks, 60.0, "boxer_a", "subject")
+    lines = p.read_text(encoding="utf-8").splitlines()
+    assert lines[0] == "time_s,frame,boxer,role,hand"
+    assert lines[1] == "0.500,30,boxer_a,subject,left"
+    assert load_labels(p, "boxer_a", "subject") == sorted(marks)
+    assert load_labels(tmp_path / "missing.csv", "boxer_a", "subject") == []
+
+
+def test_resume_refuses_a_file_for_another_boxer(tmp_path):
+    p = tmp_path / "clip.subject.csv"
+    save_labels(p, [Mark(1, "left")], 60.0, "boxer_a", "subject")
+    with pytest.raises(ValueError, match="boxer_a"):
+        load_labels(p, "boxer_b", "subject")
+
+
+def test_frame_source_reads_backwards_and_after_seeks(tmp_path):
+    clip = two_boxer_clip(tmp_path / "c.mp4", frames=200, size=(160, 120))
+    src = label.FrameSource(clip, cache=10)
+    seq = [src.get(i) for i in range(30)]
+    assert all(f is not None for f in seq)
+    assert src.get(25) is seq[25]  # still cached
+    far = src.get(5)  # evicted: needs a seek
+    assert np.abs(far.astype(int) - seq[5].astype(int)).mean() < 2
+    assert src.get(199) is not None and src.get(500) is None
+    src.close()
+
+
+def key_codes(*keys):
+    inv = {}
+    for code, cmd in KEYMAP.items():
+        inv.setdefault(cmd, code)
+    return [inv[k] if k in inv else ord(k) for k in keys]
+
+
+@pytest.fixture
+def fake_window(monkeypatch):
+    """Replace the OpenCV window: waitKeyEx returns scripted keys, then -1 (no key) forever."""
+    script, shown = [], []
+    monkeypatch.setattr(cv2, "namedWindow", lambda *a, **k: None)
+    monkeypatch.setattr(cv2, "imshow", lambda win, img: shown.append(img))
+    monkeypatch.setattr(cv2, "destroyAllWindows", lambda: None)
+    monkeypatch.setattr(cv2, "getWindowProperty", lambda *a: 1.0)
+    monkeypatch.setattr(cv2, "waitKeyEx", lambda ms: script.pop(0) if script else ord("q"))
+    return script, shown
+
+
+def test_cli_labels_a_clip_end_to_end(tmp_path, fake_window, capsys):
+    script, shown = fake_window
+    clip = two_boxer_clip(tmp_path / "spar.mp4", frames=120)
+    labels = tmp_path / "labels"
+    # step to frame 3, mark L; jump 1 s, mark R; mark R again elsewhere then undo it; quit
+    script += key_codes("fwd", "fwd", "fwd", "left", "fwd1s", "right", "fwd", "right", "undo", "quit")
+    argv = [str(clip), "--role", "subject", "--boxer", "boxer_a", "--labels", str(labels),
+            "--outputs", str(tmp_path / "o")]
+    assert label.main(argv) == 0
+    rows = (labels / "spar.subject.csv").read_text(encoding="utf-8").splitlines()
+    assert rows[1:] == ["0.050,3,boxer_a,subject,left", "1.050,63,boxer_a,subject,right"]
+    assert shown and shown[0].shape[1] == 480
+
+    # resuming loads the two labels; a different boxer name on the same file is refused
+    script += key_codes("quit")
+    label.main(argv)
+    assert "2 existing labels" in capsys.readouterr().out
+    assert label.main([*argv[:3], "--boxer", "someone_else", *argv[5:]]) == 2
+
+
+def test_cli_rejects_commas_in_boxer_name(tmp_path):
+    clip = two_boxer_clip(tmp_path / "c.mp4", frames=5)
+    with pytest.raises(SystemExit):
+        label.main([str(clip), "--role", "subject", "--boxer", "a,b"])

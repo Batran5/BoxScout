@@ -60,7 +60,7 @@ src/
   label.py          # keyboard labeller for the Evaluation set
   evaluate.py       # precision/recall of Punch events vs labels
 tests/              # synthetic skeleton/track unit tests; one slow end-to-end smoke test
-data/labels/        # Evaluation set CSVs: time_s, boxer, hand (git-ignored with the rest of data/)
+data/labels/        # Evaluation set CSVs <clip>.<role>.csv: time_s, frame, boxer, role, hand (git-ignored with the rest of data/)
 ```
 
 Artifacts go in `outputs/<clip_stem>/`: `00_meta.json`, `01_detections.json`, `02_tracks.json/.mp4`, `03_boxers.json/.mp4`, `04_poses.jsonl` + `04_pose_summary.json` + `04_pose_overlay.mp4`, `05_features.jsonl`, `06_events.json`, `07_stats.json`, `overlay.mp4`, `evidence/<habit>/<n>.mp4`.
@@ -73,7 +73,7 @@ Artifacts go in `outputs/<clip_stem>/`: `00_meta.json`, `01_detections.json`, `0
   - zero Subject/Opponent swaps
   - `03_boxers.mp4` shows only the two fighters
 - **M3 Pose**: skeleton overlay, Body scale, coverage. Deliverable #1. *Done* (2026-12-04): see Findings log.
-- **M3.5 Labeller**: `python -m src.label <clip>`: L/R keys mark Punches, space pauses, ← steps back, output goes to CSV. Start building the Evaluation set (≥200 Punches, ≥2 Subjects).
+- **M3.5 Labeller**: `python -m src.label <clip> --role subject --boxer NAME`: L/R keys mark Punches, space pauses, ← steps back, output goes to CSV. Start building the Evaluation set (≥200 Punches, ≥2 Subjects). *Tool done* (2026-12-04); the Evaluation set itself still needs boxing footage (Harmony4D is MMA at 20 fps with few punches, so it can't be used for this).
 - **M4 Events + Habits**: tune thresholds on boxer 1 and report precision/recall on boxer 2. *Done when* both are ≥ 0.7 on the boxer the thresholds weren't tuned on.
 - **M5 Report**: pooled stats, Flags, Evidence clips, warnings. Deliverable #2.
 
@@ -120,3 +120,8 @@ Artifacts go in `outputs/<clip_stem>/`: `00_meta.json`, `01_detections.json`, `0
   - Speed: RTMPose-m ~40 ms/frame for both boxers (s: ~22 ms), less than half of detection's cost.
   - **Coverage over all frames is low because of identity-uncertain frames** (clinches are skipped), which is MMA-specific.
   - **Caveat: the 0.3 threshold masks only ~1% of joints.** RTMPose stays confident on joints it can't really see, so identity-certain coverage near 100% is optimistic. If M4 shows wrong wrists on occluded arms, raise `pose_kpt_thr` or add a jump check before trusting coverage for Flag gating.
+- **2026-12-04, M3.5 labeller decisions:**
+  - One boxer per pass (`--role` + `--boxer NAME`). The name must be the same across clips so the Evaluation set can be split by boxer.
+  - Shows `03_boxers.mp4` (identity boxes) but **no skeleton**: the labels measure the pose-based detector, so they mustn't be steered by the pose model's idea of left and right.
+  - Mark at full extension, using the boxer's own left/right. Default playback 0.5x, with frame stepping. Saved after every change; re-running resumes.
+  - Key presses lag what you see, so M4 should match labels to detected Punches within a tolerance window (about ±0.25 s), not by exact frame.
