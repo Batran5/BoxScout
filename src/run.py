@@ -1,19 +1,29 @@
-"""BoxScout CLI: python -m src.run <clip> [--rounds 0:00-3:00,4:00-7:00] [--force]
+"""BoxScout CLI: python -m src.run <clip> [--rounds 0:00-3:00,4:00-7:00] [--device cpu|cuda] [--force]
 
-M0: probe the clip, check the Capture protocol, write 00_meta.json and a re-encoded copy.
-Every stage skips itself when its artifacts already exist, unless --force is given.
+Stages so far:
+  ingest  -> 00_meta.json, 00_reencoded.mp4   (probe, Capture-protocol warnings, rounds)
+  detect  -> 01_detections.json               (people boxes + scores per frame)
+  track   -> 02_tracks.json, 02_tracks.mp4    (ByteTrack IDs; pick Subject/Opponent from here)
+A stage skips itself when its artifacts exist, unless --force is given or an earlier stage re-ran.
 """
 
 import argparse
+import dataclasses
 import sys
+import time
 from pathlib import Path
 
 from src.artifacts import ClipArtifacts
-from src.config import Config
+from src.config import DET_MODELS, Config
+from src.render import draw_frame_index, draw_tracks
+from src.track import ByteTracker, summarize
 from src.video import VideoMeta, iter_frames, probe, video_writer
 
 META = "00_meta.json"
 REENCODED = "00_reencoded.mp4"
+DETECTIONS = "01_detections.json"
+TRACKS = "02_tracks.json"
+TRACKS_VIDEO = "02_tracks.mp4"
 
 
 def parse_timestamp(s: str) -> float:
@@ -58,7 +68,7 @@ def protocol_warnings(meta: VideoMeta, cfg: Config) -> list[str]:
     return warnings
 
 
-def stage_ingest(art: ClipArtifacts, rounds_spec: str | None, cfg: Config, force: bool) -> dict:
+def stage_ingest(art: ClipArtifacts, rounds_spec: str | None, cfg: Config, force: bool) -> tuple[dict, bool]:
     if not force and art.exists(META, REENCODED):
         cached = art.read_json(META)
         rounds = parse_rounds(rounds_spec, cached["video"]["duration_s"])
@@ -68,7 +78,7 @@ def stage_ingest(art: ClipArtifacts, rounds_spec: str | None, cfg: Config, force
             print(f"[ingest] cached video, rounds updated: {art.path(META)}")
         else:
             print(f"[ingest] cached: {art.path(META)}")
-        return cached
+        return cached, False
 
     meta = probe(art.clip)
     rounds = parse_rounds(rounds_spec, meta.duration_s)  # validate before the slow re-encode
@@ -91,7 +101,76 @@ def stage_ingest(art: ClipArtifacts, rounds_spec: str | None, cfg: Config, force
     print(f"[ingest] {decoded} frames @ {meta.fps:g} fps -> {art.dir}")
     for wmsg in out["protocol_warnings"]:
         print(f"[ingest] protocol warning: {wmsg} (Flags will be suppressed)")
-    return out
+    return out, True
+
+
+class _Progress:
+    def __init__(self, stage: str, total: int):
+        self.stage, self.total, self.t0, self.last = stage, total, time.monotonic(), 0.0
+
+    def tick(self, done: int):
+        now = time.monotonic()
+        if now - self.last >= 5 or done == self.total:
+            rate = done / max(now - self.t0, 1e-9)
+            eta = (self.total - done) / rate if rate else 0
+            print(f"[{self.stage}] {done}/{self.total} frames  {rate:.1f} fps  eta {eta / 60:.1f} min", flush=True)
+            self.last = now
+
+
+def make_detector(cfg: Config, device: str):
+    from src.detect import PersonDetector
+
+    url, input_size = DET_MODELS[cfg.det_model]
+    return PersonDetector(url, input_size, cfg.det_score_thr, device)
+
+
+def stage_detect(art: ClipArtifacts, meta: dict, cfg: Config, device: str, force: bool) -> tuple[list, bool]:
+    if not force and art.exists(DETECTIONS):
+        cached = art.read_json(DETECTIONS)
+        if cached.get("model") == cfg.det_model:
+            print(f"[detect] cached: {art.path(DETECTIONS)}")
+            return cached["frames"], False
+        print(f"[detect] cached detections came from {cached.get('model')!r}, re-running with {cfg.det_model!r}")
+
+    detector = make_detector(cfg, device)
+    prog = _Progress("detect", meta["frames_decoded"])
+    frames = []
+    for i, frame in iter_frames(art.clip):
+        dets = detector(frame)
+        frames.append([[round(float(v), 1) for v in d[:4]] + [round(float(d[4]), 3)] for d in dets])
+        prog.tick(i + 1)
+    art.write_json(DETECTIONS, {
+        "model": cfg.det_model, "format": "per frame: [x1, y1, x2, y2, score]", "frames": frames,
+    })
+    return frames, True
+
+
+def stage_track(art: ClipArtifacts, meta: dict, detections: list, cfg: Config, force: bool) -> tuple[dict, bool]:
+    if not force and art.exists(TRACKS, TRACKS_VIDEO):
+        print(f"[track] cached: {art.path(TRACKS)}")
+        return art.read_json(TRACKS), False
+
+    fps = meta["video"]["fps"]
+    tracker = ByteTracker(
+        fps=fps, high_thr=cfg.track_high_thr, new_thr=cfg.track_new_thr, match_thr=cfg.track_match_thr,
+        low_match_thr=cfg.track_low_match_thr, tentative_match_thr=cfg.track_tentative_match_thr,
+        buffer_s=cfg.track_buffer_s, low_thr=cfg.det_score_thr,
+    )
+    frames = [tracker.update(d) for d in detections]
+    out = {"fps": fps, "tracks": summarize(frames), "frames": frames}
+    art.write_json(TRACKS, out)
+
+    v = meta["video"]
+    with video_writer(art.path(TRACKS_VIDEO), fps, (v["width"], v["height"])) as w:
+        for i, frame in iter_frames(art.clip):
+            if i >= len(frames):
+                break
+            w.write(draw_frame_index(draw_tracks(frame, frames[i]), i, fps))
+
+    print(f"[track] {len(out['tracks'])} track IDs -> {art.path(TRACKS_VIDEO)}")
+    for tid, s in out["tracks"].items():
+        print(f"[track]   ID {tid}: frames {s['first_frame']}-{s['last_frame']} ({s['n_frames']} seen)")
+    return out, True
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -99,6 +178,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("clip", type=Path)
     ap.add_argument("--rounds", help="e.g. 0:00-3:00,4:00-7:00 (default: whole clip is round 1)")
     ap.add_argument("--outputs", type=Path, default=Path("outputs"))
+    ap.add_argument("--det", choices=sorted(DET_MODELS), default=Config.det_model,
+                    help="person detector size: tiny (fast, default) or m (more accurate, ~7x slower on CPU)")
+    ap.add_argument("--device", default="cpu", help="cpu or cuda (cuda needs the [gpu] extra)")
     ap.add_argument("--force", action="store_true", help="recompute stages even if artifacts exist")
     args = ap.parse_args(argv)
 
@@ -107,7 +189,10 @@ def main(argv: list[str] | None = None) -> int:
 
     art = ClipArtifacts(args.clip, args.outputs)
     try:
-        stage_ingest(art, args.rounds, Config(), args.force)
+        cfg = dataclasses.replace(Config(), det_model=args.det)
+        meta, ran = stage_ingest(art, args.rounds, cfg, args.force)
+        detections, ran = stage_detect(art, meta, cfg, args.device, args.force or ran)
+        stage_track(art, meta, detections, cfg, args.force or ran)
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2

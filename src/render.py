@@ -1,0 +1,34 @@
+"""Overlay drawing. Colours are fixed per ID so the same person keeps one colour across a video."""
+
+import cv2
+import numpy as np
+
+
+def id_color(track_id: int) -> tuple[int, int, int]:
+    """Deterministic, well-spread BGR colour per ID (golden-ratio hue steps)."""
+    hue = int((track_id * 0.618033988749895 % 1.0) * 179)
+    hsv = np.uint8([[[hue, 220, 255]]])
+    b, g, r = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)[0, 0]
+    return int(b), int(g), int(r)
+
+
+def draw_tracks(frame: np.ndarray, tracks: list[dict]) -> np.ndarray:
+    out = frame.copy()
+    for t in tracks:
+        x1, y1, x2, y2 = (int(round(v)) for v in t["box"])
+        c = id_color(t["id"])
+        cv2.rectangle(out, (x1, y1), (x2, y2), c, 2)
+        label = f"ID {t['id']}"
+        (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.6, 2)
+        ty = max(y1, th + 6)
+        cv2.rectangle(out, (x1, ty - th - 6), (x1 + tw + 6, ty), c, -1)
+        cv2.putText(out, label, (x1 + 3, ty - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 2, cv2.LINE_AA)
+    return out
+
+
+def draw_frame_index(frame: np.ndarray, idx: int, fps: float) -> np.ndarray:
+    """Frame number + timestamp in the corner, so a moment in the overlay can be found in the JSON."""
+    label = f"f{idx}  {idx / fps:7.2f}s"
+    cv2.putText(frame, label, (8, frame.shape[0] - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 3, cv2.LINE_AA)
+    cv2.putText(frame, label, (8, frame.shape[0] - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
+    return frame

@@ -12,9 +12,10 @@ One gym clip in → pose overlay video, a per-round + pooled habit stats JSON, a
 - Events are stored as left/right. **Stance** comes from a CLI flag, and **Lead/Rear hand** is derived from it.
 
 ## Stack
-- **rtmlib** (ONNX Runtime): YOLOX-m person detector + RTMPose body (COCO-17). Ultralytics is avoided (AGPL) and so is MMPose (Windows build problems).
-- **supervision.ByteTrack** for tracking.
-- `opencv-contrib-python` (rtmlib needs it; never install `opencv-python` alongside it), numpy, pytest. Managed with uv.
+- **rtmlib** (ONNX Runtime): YOLOX person detector + RTMPose body (COCO-17). Ultralytics is avoided (AGPL) and so is MMPose (Windows build problems).
+  - The detector defaults to **YOLOX-tiny** (~85 ms/frame on this CPU, so about 15 min per 3-min round at 60 fps). `--det m` is about 7x slower and more accurate. There's no CUDA GPU on the dev machine.
+- **ByteTrack written in-house** (`src/track.py`, numpy + scipy). supervision dropped ByteTrack in 0.32, and the `trackers` package would add yet another OpenCV requirement.
+- rtmlib installs both `opencv-contrib-python` and `opencv-python` at the same version. numpy, scipy, pytest. Managed with uv.
 
 ## Pipeline & rules
 1. **Detect + track**: person boxes go to ByteTrack, giving track IDs.
