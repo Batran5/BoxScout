@@ -1,9 +1,10 @@
-"""BoxScout CLI: python -m src.run <clip> [--rounds 0:00-3:00,4:00-7:00] [--device cpu|cuda] [--force]
+"""BoxScout CLI: python -m src.run <clip> [--subject ID --opponent ID] [--rounds ...] [--det tiny|m] [--force]
 
 Stages so far:
   ingest  -> 00_meta.json, 00_reencoded.mp4   (probe, Capture-protocol warnings, rounds)
   detect  -> 01_detections.json               (people boxes + scores per frame)
   track   -> 02_tracks.json, 02_tracks.mp4    (ByteTrack IDs; pick Subject/Opponent from here)
+  select  -> 03_boxers.json, 03_boxers.mp4    (Subject/Opponent across overlaps; needs --subject/--opponent)
 A stage skips itself when its artifacts exist, unless --force is given or an earlier stage re-ran.
 """
 
@@ -15,7 +16,8 @@ from pathlib import Path
 
 from src.artifacts import ClipArtifacts
 from src.config import DET_MODELS, Config
-from src.render import draw_frame_index, draw_tracks
+from src.render import draw_frame_index, draw_identities, draw_tracks
+from src.select_boxers import select
 from src.track import ByteTracker, summarize
 from src.video import VideoMeta, iter_frames, probe, video_writer
 
@@ -24,6 +26,8 @@ REENCODED = "00_reencoded.mp4"
 DETECTIONS = "01_detections.json"
 TRACKS = "02_tracks.json"
 TRACKS_VIDEO = "02_tracks.mp4"
+BOXERS = "03_boxers.json"
+BOXERS_VIDEO = "03_boxers.mp4"
 
 
 def parse_timestamp(s: str) -> float:
@@ -173,9 +177,51 @@ def stage_track(art: ClipArtifacts, meta: dict, detections: list, cfg: Config, f
     return out, True
 
 
+def stage_select(art: ClipArtifacts, meta: dict, tracks: dict, subject: int, opponent: int,
+                 at: str | None, force: bool) -> tuple[dict, bool]:
+    fps = meta["video"]["fps"]
+    at_frame = round(parse_timestamp(at) * fps) if at else None
+    if at_frame is not None and not 0 <= at_frame < len(tracks["frames"]):
+        raise ValueError(f"--at {at} is outside the clip")
+    if not force and art.exists(BOXERS, BOXERS_VIDEO):
+        cached = art.read_json(BOXERS)
+        same_anchor = at_frame is None or cached.get("seed_frame") == at_frame
+        if cached["seeds"] == {"subject": subject, "opponent": opponent} and same_anchor:
+            print(f"[select] cached: {art.path(BOXERS)}")
+            return cached, False
+
+    out = select(tracks["frames"], iter_frames(art.clip), subject, opponent, fps, at_frame)
+    art.write_json(BOXERS, out)
+
+    v = meta["video"]
+    frames = out["frames"]
+    with video_writer(art.path(BOXERS_VIDEO), fps, (v["width"], v["height"])) as w:
+        for i, frame in iter_frames(art.clip):
+            if i >= len(frames):
+                break
+            w.write(draw_frame_index(draw_identities(frame, frames[i]), i, fps))
+
+    s = out["summary"]
+    n = s["frames"]
+    for ident in ("subject", "opponent"):
+        print(f"[select] {ident}: present {s[ident]['frames_present']}/{n} frames, "
+              f"from track IDs {s[ident]['track_ids']}")
+    print(f"[select] Appearance profiles taken at frame {out['seed_frame']} ({out['seed_frame'] / fps:.2f}s)")
+    print(f"[select] identity-uncertain frames: {s['uncertain_frames']}/{n}  "
+          f"(profile distance {out['profile_distance']})")
+    for wmsg in out["warnings"]:
+        print(f"[select] warning: {wmsg}")
+    print(f"[select] -> {art.path(BOXERS_VIDEO)}")
+    return out, True
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m src.run", description=__doc__.splitlines()[0])
     ap.add_argument("clip", type=Path)
+    ap.add_argument("--subject", type=int, help="track ID of the Subject (from 02_tracks.mp4)")
+    ap.add_argument("--opponent", type=int, help="track ID of the Opponent (from 02_tracks.mp4)")
+    ap.add_argument("--at", help="time you read the IDs at in 02_tracks.mp4, e.g. 0:12.5 "
+                                 "(default: first moment both are visible and apart)")
     ap.add_argument("--rounds", help="e.g. 0:00-3:00,4:00-7:00 (default: whole clip is round 1)")
     ap.add_argument("--outputs", type=Path, default=Path("outputs"))
     ap.add_argument("--det", choices=sorted(DET_MODELS), default=Config.det_model,
@@ -186,13 +232,22 @@ def main(argv: list[str] | None = None) -> int:
 
     if not args.clip.is_file():
         ap.error(f"clip not found: {args.clip}")
+    if (args.subject is None) != (args.opponent is None):
+        ap.error("give both --subject and --opponent, or neither")
+    if args.at and args.subject is None:
+        ap.error("--at needs --subject and --opponent")
 
     art = ClipArtifacts(args.clip, args.outputs)
     try:
         cfg = dataclasses.replace(Config(), det_model=args.det)
         meta, ran = stage_ingest(art, args.rounds, cfg, args.force)
         detections, ran = stage_detect(art, meta, cfg, args.device, args.force or ran)
-        stage_track(art, meta, detections, cfg, args.force or ran)
+        tracks, ran = stage_track(art, meta, detections, cfg, args.force or ran)
+        if args.subject is None:
+            print("[select] skipped: watch 02_tracks.mp4, then re-run with --subject ID --opponent ID "
+                  "(pick IDs from a moment the two boxers are apart)")
+        else:
+            stage_select(art, meta, tracks, args.subject, args.opponent, args.at, args.force or ran)
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2

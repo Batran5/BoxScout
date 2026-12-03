@@ -1,0 +1,140 @@
+"""Subject/Opponent selection on synthetic scenes: two coloured 'boxers' plus look-alike bystanders.
+
+Track output is written by hand to reproduce real tracker failures (a merged box, an ID that comes
+out of an overlap on the wrong person), and frames are drawn to match, so colour profiles are real.
+"""
+
+import numpy as np
+import pytest
+
+from src.run import main
+from src.select_boxers import SelectParams, build_segments, select
+
+H, W = 400, 800
+RED, BLUE, GREY = (40, 40, 220), (220, 60, 40), (90, 90, 90)  # BGR
+FPS = 20.0
+
+
+def draw(people):
+    """people: list of (box, colour). Returns a BGR frame."""
+    img = np.full((H, W, 3), 30, np.uint8)
+    for (x1, y1, x2, y2), c in people:
+        img[int(y1):int(y2), int(x1):int(x2)] = c
+    return img
+
+
+def box_at(cx, w=60, h=200, top=100):
+    return [cx - w / 2, top, cx + w / 2, top + h]
+
+
+def scene_swap_through_overlap():
+    """Red walks right, blue walks left; they merge for 6 frames; the tracker brings ID 2 out on RED
+    and gives BLUE a new ID 3. Truth: subject (red) = t1 then t2; opponent (blue) = t2 then t3."""
+    tracks, frames, truth = [], [], []
+    for f in range(60):
+        if f < 25:
+            r, b = 200 + 6 * f, 600 - 6 * f  # approach (apart until ~f 25)
+        elif f < 31:
+            r = b = 400  # fully merged
+        else:
+            k = f - 31
+            r, b = 400 - 6 * k, 400 + 6 * k  # separate, red goes back left
+        rb, bb = box_at(r), box_at(b)
+        if f < 25:
+            tr = [{"id": 1, "box": rb}, {"id": 2, "box": bb}]
+            truth.append({"subject": 1, "opponent": 2})
+        elif f < 31:
+            merged = [min(rb[0], bb[0]) - 10, 100, max(rb[2], bb[2]) + 10, 300]
+            tr = [{"id": 2, "box": merged}]
+            truth.append(None)
+        else:
+            tr = [{"id": 2, "box": rb}, {"id": 3, "box": bb}]  # ID 2 now on RED: a track swap
+            truth.append({"subject": 2, "opponent": 3})
+        tracks.append(tr)
+        frames.append(draw([(rb, RED), (bb, BLUE)]))
+    return tracks, frames, truth
+
+
+def run_select(tracks, frames, s=1, o=2, at=None, p=SelectParams()):
+    return select(tracks, enumerate(frames), s, o, FPS, at, p)
+
+
+def test_identities_survive_a_swapped_track_after_overlap():
+    tracks, frames, truth = scene_swap_through_overlap()
+    out = run_select(tracks, frames)
+    for f, want in enumerate(truth):
+        rec = out["frames"][f]
+        if want is None or rec["uncertain"]:
+            continue
+        assert rec["track_ids"] == want, f"frame {f}: {rec['track_ids']} != {want}"
+    # most post-overlap frames must be confidently labelled, not just all flagged uncertain
+    confident_after = sum(not out["frames"][f]["uncertain"] for f in range(31, 60))
+    assert confident_after >= 20
+
+
+def test_merged_frames_are_identity_uncertain():
+    tracks, frames, _ = scene_swap_through_overlap()
+    out = run_select(tracks, frames)
+    assert all(out["frames"][f]["uncertain"] for f in range(25, 31))
+    assert not any(out["frames"][f]["uncertain"] for f in range(0, 15))
+
+
+def test_small_background_lookalike_is_never_picked():
+    """A red bystander far behind (small) next to where the subject vanishes must not take its identity."""
+    tracks, frames, _ = scene_swap_through_overlap()
+    for f in range(60):
+        bys = [430, 60, 450, 130]  # tiny red figure in the background near the merge point
+        tracks[f] = tracks[f] + [{"id": 9, "box": bys}]
+        frames[f] = frames[f].copy()
+        frames[f][60:130, 430:450] = RED
+    out = run_select(tracks, frames)
+    assert all(9 not in rec["track_ids"].values() for rec in out["frames"])
+
+
+def test_far_away_lookalike_is_never_picked():
+    """A full-size red bystander far from the action fails the engagement rule."""
+    tracks, frames, _ = scene_swap_through_overlap()
+    for f in range(60):
+        tracks[f] = tracks[f] + [{"id": 8, "box": [740, 100, 790, 300]}]
+        frames[f] = frames[f].copy()
+        frames[f][100:300, 740:790] = RED
+    out = run_select(tracks, frames)
+    assert all(8 not in rec["track_ids"].values() for rec in out["frames"])
+
+
+def test_seed_must_be_on_screen_and_apart_at_the_given_moment():
+    tracks, frames, _ = scene_swap_through_overlap()
+    with pytest.raises(ValueError, match="not on screen"):
+        run_select(tracks, frames, s=3, o=2, at=5)  # ID 3 doesn't exist yet at frame 5
+    with pytest.raises(ValueError, match="different"):
+        run_select(tracks, frames, s=1, o=1)
+
+
+def test_default_anchor_is_first_moment_both_apart():
+    tracks, frames, _ = scene_swap_through_overlap()
+    assert run_select(tracks, frames)["seed_frame"] == 0
+
+
+def test_same_kit_raises_similar_appearance_warning():
+    tracks, frames, _ = scene_swap_through_overlap()
+    frames = [draw([(t["box"], RED) for t in tr]) for tr in tracks]  # everyone in red
+    out = run_select(tracks, frames)
+    assert "similar_appearance" in out["warnings"]
+
+
+def test_overlap_cuts_segments():
+    tracks, _, _ = scene_swap_through_overlap()
+    segs, per_frame = build_segments(tracks, SelectParams())
+    # track 2 before the merge and track 2 after it must be different segments
+    assert per_frame[10][2] != per_frame[40][2]
+    # a clean run without overlaps or size jumps stays one segment
+    assert per_frame[0][1] == per_frame[10][1]
+
+
+def test_cli_select_needs_both_ids(tmp_path, capsys):
+    clip = tmp_path / "c.mp4"
+    clip.write_bytes(b"")  # never opened: argument errors come first
+    with pytest.raises(SystemExit):
+        main([str(clip), "--subject", "1"])
+    with pytest.raises(SystemExit):
+        main([str(clip), "--at", "0:01"])

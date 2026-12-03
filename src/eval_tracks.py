@@ -1,6 +1,10 @@
 """Score 02_tracks.json against ground-truth person boxes.
 
     python -m src.eval_tracks outputs/<clip>/02_tracks.json data/clips/<clip>.gt.json
+    python -m src.eval_tracks outputs/<clip>/03_boxers.json data/clips/<clip>.gt.json
+
+03_boxers.json is scored as two tracks (Subject = ID 1, Opponent = ID 2), with its
+Identity-uncertain frames left out of both sides.
 
 Ground truth format: {"frames": [{"<person>": [x1, y1, x2, y2], ...}, ...]}, one dict per frame.
 For each GT person per frame, the matched track is the one with the best IoU >= --iou (one-to-one
@@ -63,14 +67,32 @@ def evaluate(track_frames: list[list[dict]], gt_frames: list[dict], min_iou: flo
     return out
 
 
+def boxers_to_tracks(boxers: dict) -> tuple[list[list[dict]], set[int]]:
+    """03_boxers.json -> (track frames with Subject=1/Opponent=2, set of identity-uncertain frames)."""
+    frames, uncertain = [], set()
+    for f, rec in enumerate(boxers["frames"]):
+        frames.append([{"id": i, "box": rec[k]} for i, k in ((1, "subject"), (2, "opponent")) if rec[k] is not None])
+        if rec["uncertain"]:
+            uncertain.add(f)
+    return frames, uncertain
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m src.eval_tracks", description=__doc__.splitlines()[0])
     ap.add_argument("tracks")
     ap.add_argument("gt")
     ap.add_argument("--iou", type=float, default=0.5)
     args = ap.parse_args(argv)
-    tracks = json.load(open(args.tracks, encoding="utf-8"))["frames"]
+    data = json.load(open(args.tracks, encoding="utf-8"))
     gt = json.load(open(args.gt, encoding="utf-8"))["frames"]
+    if "seeds" in data:  # 03_boxers.json
+        tracks, uncertain = boxers_to_tracks(data)
+        keep = [f for f in range(min(len(tracks), len(gt))) if f not in uncertain]
+        tracks, gt = [tracks[f] for f in keep], [gt[f] for f in keep]
+        print(f"scoring Subject=ID 1, Opponent=ID 2 on {len(keep)} frames "
+              f"({len(uncertain)} identity-uncertain frames left out; frame numbers below are re-indexed)")
+    else:
+        tracks = data["frames"]
     for name, r in evaluate(tracks, gt, args.iou).items():
         print(f"{name}: coverage {r['coverage']:.1%}, {r['ids']} IDs, {r['switches']} switches, "
               f"main ID {r['main_id']} ({r['main_id_share']:.1%})")

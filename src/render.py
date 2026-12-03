@@ -32,3 +32,32 @@ def draw_frame_index(frame: np.ndarray, idx: int, fps: float) -> np.ndarray:
     cv2.putText(frame, label, (8, frame.shape[0] - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 3, cv2.LINE_AA)
     cv2.putText(frame, label, (8, frame.shape[0] - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
     return frame
+
+
+IDENTITY_COLORS = {"subject": (80, 220, 80), "opponent": (0, 140, 255)}  # BGR: green, orange
+IDENTITY_LABELS = {"subject": "SUBJECT", "opponent": "OPPONENT"}
+
+
+def draw_identities(frame: np.ndarray, rec: dict) -> np.ndarray:
+    """Subject/Opponent boxes. Identity-uncertain frames are greyed out with a banner."""
+    out = frame.copy()
+    uncertain = rec.get("uncertain", False)
+    for ident in ("subject", "opponent"):
+        box = rec.get(ident)
+        if box is None:
+            continue
+        x1, y1, x2, y2 = (int(round(v)) for v in box)
+        c = (150, 150, 150) if uncertain else IDENTITY_COLORS[ident]
+        cv2.rectangle(out, (x1, y1), (x2, y2), c, 3)
+        tid = rec.get("track_ids", {}).get(ident)
+        label = f"{IDENTITY_LABELS[ident]} (t{tid})" if tid is not None else IDENTITY_LABELS[ident]
+        (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.6, 2)
+        ty = max(y1, th + 6)
+        cv2.rectangle(out, (x1, ty - th - 6), (x1 + tw + 6, ty), c, -1)
+        cv2.putText(out, label, (x1 + 3, ty - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 2, cv2.LINE_AA)
+    if uncertain:
+        out = cv2.addWeighted(out, 0.6, np.full_like(out, 128), 0.4, 0)
+        cv2.putText(out, "IDENTITY UNCERTAIN", (12, 36), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 0, 0), 4, cv2.LINE_AA)
+        cv2.putText(out, "IDENTITY UNCERTAIN", (12, 36), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (255, 255, 255), 2,
+                    cv2.LINE_AA)
+    return out

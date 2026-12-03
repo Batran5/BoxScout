@@ -20,7 +20,7 @@ One gym clip in → pose overlay video, a per-round + pooled habit stats JSON, a
 
 ## Pipeline & rules
 1. **Detect + track**: person boxes go to ByteTrack, giving track IDs.
-2. **Select**: `--subject ID --opponent ID`.
+2. **Select**: `--subject ID --opponent ID [--at TIME]`. Track IDs only mean a person at the moment you read them, so the profiles come from that moment (`--at`). The default is the first moment both are visible and apart.
    - **Appearance profile**: while the two boxers are clearly apart, build a colour profile for each one (an HSV histogram of the torso-to-shorts band of their box, so the background and floor are mostly excluded).
    - **Re-linking**: whenever a track breaks or the boxers separate after an overlap, assign each surviving or new track to Subject/Opponent by closest appearance profile (Bhattacharyya distance). Position continuity only breaks ties. This replaces position-only re-linking, which failed on real footage (see Findings log).
    - **Identity-uncertain frames**: frames where the two boxes overlap heavily are greyed out on the overlay and excluded from findings, as before.
@@ -90,3 +90,22 @@ Artifacts go in `outputs/<clip_stem>/`: `00_meta.json`, `01_detections.json`, `0
   - **Cause:** when the fighters fully overlap, the detector returns one merged box (NMS suppresses the second). The tracker follows the merged box, and when they separate, position alone can't tell who is who.
   - **Implication for M2:** re-linking by position only (grilling Q12) isn't enough once the boxers overlap. M2 needs an identity cue that survives overlap. **Decided 2026-12-03:** re-link by Appearance profile (clothing colour), with position only as a tie-break.
   - Caveat: MMA grappling overlaps far more than boxing clinches do.
+- **2026-12-03, M2 built and scored** (`python -m src.eval_tracks outputs/<clip>/03_boxers.json data/clips/<clip>.gt.json`, identity-uncertain frames left out):
+
+  | Harmony4D MMA camera | role | one identity (S / O) | swaps | coverage (S / O) | uncertain frames |
+  |---|---|---|---|---|---|
+  | cam16 | tuned on | 100% / 100% | 0 | 97.6% / 95.3% | 362 / 741 |
+  | cam04 | seen while fixing | 100% / 100% | 0 | 99.4% / 97.8% | 248 / 741 |
+  | cam09 | seen while fixing | 100% / 100% | 0 | 92.7% / 89.9% | 414 / 741 |
+  | cam11 | never used | 98.7% / 98.6% | 1 episode | 94.4% / 92.9% | 346 / 741 |
+  | cam17 | never used | 97.6% / 100% | 1 brief | 93.3% / 91.3% | 429 / 741 |
+
+  - **What it took** (each found by tracing failures against ground truth):
+    - cut tracks into segments at overlaps
+    - a size gate on the typical box diagonal (background bystanders are small)
+    - an engagement rule (boxers stay near each other), plus withdrawing a label when the pair drift apart
+    - gating new segments against *either* boxer's last position (who came out where is unknown)
+    - colour readings only from frames with no overlap
+    - profiles taken at the moment the IDs were read, then refined from confident segments
+  - **Uncertain share is high (33–58%)** because this is MMA: the fighters are tangled most of the clip. Expect far less in boxing.
+  - **Not met:** zero swaps on the two never-used cameras (one short episode each). The M2 done-test was defined on cam16, where it is met. Treat swaps on new footage as possible and keep watching the Evaluation set.
