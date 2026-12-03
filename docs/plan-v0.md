@@ -7,6 +7,7 @@ One gym clip in → pose overlay video, a per-round + pooled habit stats JSON, a
 
 ## Scope (v0)
 - Footage must follow the **Capture protocol**: fixed camera, side-on, whole ring in frame, ≥50 fps. Footage that breaks it still runs, but gets `protocol_warnings` and no Flags.
+  - Recommended (not required): the two boxers wear clearly different colours. It makes re-linking after clinches reliable.
 - One **Subject** and one **Opponent** per clip, both picked by hand from the track IDs. Nobody else in frame is analysed.
 - A **Punch** is a thrown attempt. Not covered: whether it landed, punch type, or out-of-range punches (v1). Expect hooks and uppercuts to be under-counted.
 - Events are stored as left/right. **Stance** comes from a CLI flag, and **Lead/Rear hand** is derived from it.
@@ -19,7 +20,11 @@ One gym clip in → pose overlay video, a per-round + pooled habit stats JSON, a
 
 ## Pipeline & rules
 1. **Detect + track**: person boxes go to ByteTrack, giving track IDs.
-2. **Select**: `--subject ID --opponent ID`. Broken tracks are re-linked by nearest position. Frames where the two boxes overlap heavily become **Identity-uncertain frames**: greyed out on the overlay and excluded from findings.
+2. **Select**: `--subject ID --opponent ID`.
+   - **Appearance profile**: while the two boxers are clearly apart, build a colour profile for each one (an HSV histogram of the torso-to-shorts band of their box, so the background and floor are mostly excluded).
+   - **Re-linking**: whenever a track breaks or the boxers separate after an overlap, assign each surviving or new track to Subject/Opponent by closest appearance profile (Bhattacharyya distance). Position continuity only breaks ties. This replaces position-only re-linking, which failed on real footage (see Findings log).
+   - **Identity-uncertain frames**: frames where the two boxes overlap heavily are greyed out on the overlay and excluded from findings, as before.
+   - If the two profiles are too similar to tell apart (e.g. matching kit), add a `similar_appearance` warning and fall back to position.
 3. **Pose**: RTMPose on the two selected boxes. Keypoints with confidence < 0.3 are masked (NaN), not filled in.
 4. **Normalise**: **Body scale** = one median upright torso length per boxer per clip. The per-frame torso length is only used to mark frames unreliable. **Visibility coverage** is recorded per hand.
 5. **Punch events**: the wrist moves away from the same-side shoulder fast enough (in Body scale/s) and the elbow opens past ~150°, then the arm retracts. Each event stores the hand, its peak frame, reach, and inter-boxer distance.
@@ -63,7 +68,10 @@ Artifacts go in `outputs/<clip_stem>/`: `00_meta.json`, `01_detections.json`, `0
 ## Milestones
 - **M0 Scaffold**: finish `uv sync` (it was interrupted, so rtmlib isn't installed yet), CLI skeleton, video I/O. *Done when* `uv run python -m src.run clip.mp4` writes `00_meta.json` (including protocol warnings) plus a re-encoded copy of the clip.
 - **M1 Detect + track**: *Done when* `02_tracks.mp4` shows a stable ID on each person.
-- **M2 Select**: Subject/Opponent picked by flag, re-linking, identity-uncertain frames. *Done when* `03_boxers.mp4` shows only the two boxers and their IDs survive a clinch.
+- **M2 Select**: Subject/Opponent picked by flag, Appearance profiles, re-linking by appearance, identity-uncertain frames. *Done when*, scored with `src.eval_tracks` on the Harmony4D cam16 clip (ignoring Identity-uncertain frames):
+  - each fighter is ≥95% one identity
+  - zero Subject/Opponent swaps
+  - `03_boxers.mp4` shows only the two fighters
 - **M3 Pose**: skeleton overlay, Body scale, coverage. Deliverable #1.
 - **M3.5 Labeller**: `python -m src.label <clip>`: L/R keys mark Punches, space pauses, ← steps back, output goes to CSV. Start building the Evaluation set (≥200 Punches, ≥2 Subjects).
 - **M4 Events + Habits**: tune thresholds on boxer 1 and report precision/recall on boxer 2. *Done when* both are ≥ 0.7 on the boxer the thresholds weren't tuned on.
@@ -80,5 +88,5 @@ Artifacts go in `outputs/<clip_stem>/`: `00_meta.json`, `01_detections.json`, `0
   - YOLOX-tiny finds each fighter in 96–97% of frames (27.6 fps on CPU at 1080p).
   - ByteTrack splits each fighter over 4–5 IDs with 5–8 switches, and one ID swaps between the fighters. 9 of 11 switches happen during or right after heavy overlap (box IoU ≥ 0.4).
   - **Cause:** when the fighters fully overlap, the detector returns one merged box (NMS suppresses the second). The tracker follows the merged box, and when they separate, position alone can't tell who is who.
-  - **Implication for M2:** re-linking by position only (grilling Q12) isn't enough once the boxers overlap. M2 needs an identity cue that survives overlap (decision pending).
+  - **Implication for M2:** re-linking by position only (grilling Q12) isn't enough once the boxers overlap. M2 needs an identity cue that survives overlap. **Decided 2026-12-03:** re-link by Appearance profile (clothing colour), with position only as a tie-break.
   - Caveat: MMA grappling overlaps far more than boxing clinches do.
