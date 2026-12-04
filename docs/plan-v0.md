@@ -59,6 +59,9 @@ src/
   report.py         # stats JSON + Evidence clips
   label.py          # keyboard labeller for the Evaluation set
   evaluate.py       # precision/recall of Punch events vs labels
+  eval_tracks.py    # boxes/identities vs true boxes
+  eval_pose.py      # arm keypoints vs true joints (pipeline output, or a model on true boxes)
+  import_harmony4d.py  # one Harmony4D camera -> clip + .gt.json + .gt_pose.json (safe unpickling)
 tests/              # synthetic skeleton/track unit tests; one slow end-to-end smoke test
 data/labels/        # Evaluation set CSVs <clip>.<role>.csv: time_s, frame, boxer, role, hand (git-ignored with the rest of data/)
 ```
@@ -81,6 +84,7 @@ Artifacts go in `outputs/<clip_stem>/`: `00_meta.json`, `01_detections.json`, `0
 - `uv run pytest`: synthetic tests with known answers (a scripted jab gives 1 Punch; a scripted dropped right hand gives Opposite drop = yes), Wilson bounds checked against reference values, and Flag gating checked at the edges (n = 29 vs 30, coverage 59% vs 60%).
 - `uv run pytest -m slow`: end-to-end on a generated clip; every artifact exists and validates.
 - `uv run python -m src.evaluate`: precision/recall per boxer against the Evaluation set.
+- `uv run python -m src.eval_pose <clip> [--model s|m|x]`: arm keypoints against true joints (Harmony4D). Use it before changing pose model, masking threshold or keypoint cleaning.
 - Manual: watch each stage's mp4 on a real clip, and check that every Evidence clip actually shows the Habit it claims.
 
 ## Findings log
@@ -125,3 +129,15 @@ Artifacts go in `outputs/<clip_stem>/`: `00_meta.json`, `01_detections.json`, `0
   - Shows `03_boxers.mp4` (identity boxes) but **no skeleton**: the labels measure the pose-based detector, so they mustn't be steered by the pose model's idea of left and right.
   - Mark at full extension, using the boxer's own left/right. Default playback 0.5x, with frame stepping. Saved after every change; re-running resumes.
   - Key presses lag what you see, so M4 should match labels to detected Punches within a tolerance window (about ±0.25 s), not by exact frame.
+- **2026-12-04, model review + pose evaluation module.** `python -m src.eval_pose <clip>` scores the pipeline's `04_poses.jsonl`; `--model s|m|x --step 3` runs that RTMPose size on the true boxes. Truth from `python -m src.import_harmony4d <zip> --cam camNN` (reproduces the existing `.gt.json` exactly). Arms only, errors in each person's median true torso length, apart vs overlapping true boxes.
+
+  | cam16 / cam04 | wrist PCK@0.2, apart | wrist PCK@0.2, overlap | L/R wrist swaps, overlap | ms/frame |
+  |---|---|---|---|---|
+  | pipeline (RTMPose-m, own boxes, uncertain frames dropped) | 94.6% / 89.6% | 80.3% / 81.1% | 0.4% / 0.3% | ~40 |
+  | RTMPose-m on true boxes | 93.4% / 91.8% | 69.0% / 77.8% | 10.7% / 5.0% | 34 |
+  | RTMPose-x on true boxes | 94.9% / 95.4% | 71.9% / 75.8% | 12.0% / 7.9% | ~220 |
+
+  - **Keep RTMPose-m.** RTMPose-x gains 1.5–3.6 points on wrists when the fighters are apart and is mixed when they overlap, at ~6x the cost. RTMO (one-stage) and YOLOX-m were also tried in a one-off benchmark: RTMO had worse wrists and missed 7–11% of people; YOLOX-m found both fighters under heavy overlap no more often than tiny (42–46% vs 47–48%). The overlap limit is NMS merging boxes, so the detector worth trying next is an NMS-free one (RF-DETR, Apache-2.0 for Nano–Large), unmeasured.
+  - **The Identity-uncertain rule is also a pose-quality filter:** L/R wrist swaps on overlapping frames fall from 5–12% (every frame) to 0.3–0.4% (frames the pipeline keeps).
+  - Pipeline `matched` is 49% / 66% of true person-frames: the rest are identity-uncertain frames (no pose) or missed boxes. For MMA that's expected; it should be much higher on boxing.
+  - Truth joints are SMPL, a little inside the body compared with COCO, so absolute numbers carry a small shared bias. Compare models with each other, not with published COCO numbers.
