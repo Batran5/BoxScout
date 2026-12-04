@@ -41,5 +41,23 @@ class Config:
     body_scale_min_frames: int = 20  # fewer upright frames than this -> Body scale from all frames + warning
     torso_tolerance: float = 0.35  # frame unreliable when its torso length is off Body scale by more than this
 
+    # Punch detection (src/events.py). Extension = shoulder-to-wrist distance in Body scales.
+    # Tune these on one boxer's Evaluation-set labels, report on another (python -m src.evaluate --tune).
+    punch_min_peak_ext: float = 0.8  # arm must reach at least this far out (guard sits around 0.4-0.6)
+    punch_min_rise: float = 0.3  # and extend by at least this much from where it started
+    punch_min_speed: float = 2.5  # peak outward speed, Body scales per second
+    punch_min_elbow_deg: float = 150.0  # elbow nearly straight at the peak (hooks/uppercuts are missed: v0)
+    punch_max_out_s: float = 0.4  # the outward phase can't take longer than this
+    punch_max_return_s: float = 0.6  # the arm must come back within this
+    punch_return_frac: float = 0.5  # "came back" = lost this share of the rise
+    punch_refractory_s: float = 0.1  # two Punches by the same hand can't peak closer than this
+    event_max_tilt_deg: float = 50.0  # torso further than this from vertical (e.g. on the floor): no Punch, no Guard down
+
+    # Habits (src/features.py).
+    guard_margin: float = 0.0  # wrist this many Body scales below the shoulder line counts as Guard down
+    habit_min_down_s: float = 0.1  # Guard down must last this long to count
+    return_window_s: float = 0.5  # Return drop: look this long after the Punch comes back
+    habit_min_observed: float = 0.5  # a habit window needs this share of frames with the wrist visible
+
     def to_dict(self) -> dict:
         return asdict(self)

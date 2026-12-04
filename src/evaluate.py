@@ -1,0 +1,166 @@
+"""Punch detection precision/recall against the Evaluation set, per boxer.
+
+    python -m src.evaluate data/clips/a.mp4 data/clips/b.mp4 ...
+    python -m src.evaluate <clips...> --tune BOXER      # grid-search thresholds on BOXER, report the others
+
+For each clip, labels come from data/labels/<clip_stem>.<role>.csv (made with src.label) and
+detections are recomputed from outputs/<clip_stem>/05_features.jsonl with the current config, so a
+threshold change needs no re-run of the pipeline. Run src.run on each clip first.
+
+A detection matches a label of the same boxer when their times are within --tol seconds (one-to-one,
+closest first). Reported per boxer:
+  precision / recall      matched regardless of hand ("found the Punch")
+  strict P / R            hand must match too (Habits are per hand) - this is the M4 done-test (>= 0.7)
+Labels on identity-uncertain frames are left out (the pipeline makes no claims there) and counted.
+
+--tune never edits config.py: it prints the best thresholds for the tuning boxer, and how the other
+boxers score with them, so you can decide (the Evaluation set is split by boxer, never by clip).
+"""
+
+import argparse
+import dataclasses
+import itertools
+import json
+from pathlib import Path
+
+from src.config import Config
+from src.events import detect_punches
+from src.features import HANDS, hand_series
+from src.label import load_labels_any
+
+TOL_S = 0.25
+GRID = {
+    "punch_min_speed": (1.5, 2.0, 2.5, 3.0, 4.0),
+    "punch_min_rise": (0.2, 0.3, 0.4),
+    "punch_min_elbow_deg": (130.0, 140.0, 150.0, 160.0),
+    "punch_min_peak_ext": (0.6, 0.7, 0.8, 0.9),
+}
+
+
+@dataclasses.dataclass
+class Sequence:
+    """One boxer in one clip: features, fps, labels (frame, hand) and which frames are identity-uncertain."""
+    clip: str
+    boxer: str
+    role: str
+    fps: float
+    series: dict
+    labels: list[tuple[int, str]]
+    excluded: int
+
+
+def load_sequences(clips: list[Path], outputs: Path, labels_dir: Path) -> list[Sequence]:
+    seqs = []
+    for clip in clips:
+        d = outputs / clip.stem
+        feats_path = d / "05_features.jsonl"
+        if not feats_path.is_file():
+            raise ValueError(f"{feats_path} missing: run src.run {clip} --subject .. --opponent .. first")
+        fps = json.load(open(d / "00_meta.json", encoding="utf-8"))["video"]["fps"]
+        with open(feats_path, encoding="utf-8") as fh:
+            feats = [json.loads(line) for line in fh]
+        found = False
+        for role in ("subject", "opponent"):
+            lp = labels_dir / f"{clip.stem}.{role}.csv"
+            if not lp.is_file():
+                continue
+            found = True
+            boxer, marks = load_labels_any(lp)
+            keep = [(m.frame, m.hand) for m in marks if m.frame < len(feats) and not feats[m.frame]["uncertain"]]
+            seqs.append(Sequence(clip.stem, boxer, role, fps, {h: hand_series(feats, role, h) for h in HANDS},
+                                 keep, len(marks) - len(keep)))
+        if not found:
+            raise ValueError(f"no labels for {clip.stem} in {labels_dir} (make them with src.label)")
+    return seqs
+
+
+def match(dets: list[tuple[int, str]], labels: list[tuple[int, str]], tol_frames: float) -> list[tuple[int, int]]:
+    """One-to-one pairs (det index, label index) within tol, closest pairs first."""
+    pairs = sorted((abs(d[0] - l[0]), i, j) for i, d in enumerate(dets) for j, l in enumerate(labels)
+                   if abs(d[0] - l[0]) <= tol_frames)
+    used_d, used_l, out = set(), set(), []
+    for _, i, j in pairs:
+        if i not in used_d and j not in used_l:
+            used_d.add(i)
+            used_l.add(j)
+            out.append((i, j))
+    return out
+
+
+def score(seqs: list[Sequence], cfg: Config, tol_s: float = TOL_S) -> dict[str, dict]:
+    """Per boxer: counts and precision/recall (loose and strict)."""
+    acc: dict[str, dict] = {}
+    for s in seqs:
+        dets = sorted((p["peak"], h) for h in HANDS for p in detect_punches(s.series[h], s.fps, cfg))
+        pairs = match(dets, s.labels, tol_s * s.fps)
+        a = acc.setdefault(s.boxer, {"detections": 0, "labels": 0, "matched": 0, "hand_ok": 0, "excluded": 0,
+                                     "clips": []})
+        a["detections"] += len(dets)
+        a["labels"] += len(s.labels)
+        a["matched"] += len(pairs)
+        a["hand_ok"] += sum(dets[i][1] == s.labels[j][1] for i, j in pairs)
+        a["excluded"] += s.excluded
+        a["clips"].append(f"{s.clip}:{s.role}")
+    for a in acc.values():
+        div = lambda x, y: round(x / y, 3) if y else None  # noqa: E731
+        a.update(precision=div(a["matched"], a["detections"]), recall=div(a["matched"], a["labels"]),
+                 strict_precision=div(a["hand_ok"], a["detections"]), strict_recall=div(a["hand_ok"], a["labels"]))
+    return acc
+
+
+def f1(p, r) -> float:
+    return 0.0 if not p or not r else 2 * p * r / (p + r)
+
+
+def tune(seqs: list[Sequence], boxer: str, base: Config, tol_s: float = TOL_S) -> tuple[dict, dict]:
+    """Grid-search GRID on one boxer's sequences (strict F1). Returns (best params, scores for everyone)."""
+    mine = [s for s in seqs if s.boxer == boxer]
+    if not mine:
+        raise ValueError(f"no labelled sequences for boxer {boxer!r}")
+    best, best_f = {}, -1.0
+    for values in itertools.product(*GRID.values()):
+        params = dict(zip(GRID, values))
+        r = score(mine, dataclasses.replace(base, **params), tol_s)[boxer]
+        f = f1(r["strict_precision"], r["strict_recall"])
+        if f > best_f:
+            best, best_f = params, f
+    return best, score(seqs, dataclasses.replace(base, **best), tol_s)
+
+
+def _print(scores: dict[str, dict], tuned_on: str | None = None):
+    fmt = lambda v: "  -  " if v is None else f"{v:5.2f}"  # noqa: E731
+    print(f"{'boxer':16} {'labels':>6} {'dets':>5}  {'P':>5} {'R':>5}  {'strict P':>8} {'strict R':>8}  excluded")
+    for b, a in sorted(scores.items()):
+        tag = "  (tuned on)" if b == tuned_on else ("  (held out)" if tuned_on else "")
+        print(f"{b:16} {a['labels']:6d} {a['detections']:5d}  {fmt(a['precision'])} {fmt(a['recall'])}  "
+              f"{fmt(a['strict_precision']):>8} {fmt(a['strict_recall']):>8}  {a['excluded']}{tag}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="python -m src.evaluate", description=__doc__.splitlines()[0])
+    ap.add_argument("clips", type=Path, nargs="+")
+    ap.add_argument("--outputs", type=Path, default=Path("outputs"))
+    ap.add_argument("--labels", type=Path, default=Path("data/labels"))
+    ap.add_argument("--tol", type=float, default=TOL_S, help="seconds between a label and a detected peak")
+    ap.add_argument("--tune", metavar="BOXER", help="grid-search thresholds on this boxer; report the rest")
+    args = ap.parse_args(argv)
+    try:
+        seqs = load_sequences(args.clips, args.outputs, args.labels)
+        if args.tune:
+            best, scores = tune(seqs, args.tune, Config(), args.tol)
+            print(f"best thresholds for {args.tune} (strict F1): {best}")
+            _print(scores, args.tune)
+            held = [a for b, a in scores.items() if b != args.tune]
+            if not held:
+                print("warning: no other boxer to report on; the done-test needs a held-out boxer")
+            print("config.py is unchanged: copy the values above into it if you accept them")
+        else:
+            _print(score(seqs, Config(), args.tol))
+    except ValueError as e:
+        print(f"error: {e}")
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

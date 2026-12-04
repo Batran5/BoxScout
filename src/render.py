@@ -91,3 +91,37 @@ def draw_identities(frame: np.ndarray, rec: dict) -> np.ndarray:
         cv2.putText(out, "IDENTITY UNCERTAIN", (12, 36), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (255, 255, 255), 2,
                     cv2.LINE_AA)
     return out
+
+
+def event_annotations(events: dict, poses: list[dict], fps: float, return_window_s: float) -> dict[int, list]:
+    """06_events.json -> {frame: [(text, colour, wrist_xy or None)]} for the events overlay."""
+    from src.keypoints import IDX
+
+    ann: dict[int, list] = {}
+    for ident, data in events["boxers"].items():
+        c = IDENTITY_COLORS[ident]
+        for p in data["punches"]:
+            tag = f"{IDENTITY_LABELS[ident]} {p['hand'].upper()}{' (' + p['role'] + ')' if p['role'] else ''} PUNCH"
+            other = "right" if p["hand"] == "left" else "left"
+            for f in range(p["start"], p["end"] + 1):
+                r = poses[f].get(ident) if f < len(poses) else None
+                w = r["kpts"][IDX[f"{p['hand']}_wrist"]] if r else None
+                ann.setdefault(f, []).append((tag, c, w))
+                if p["opposite_drop"]:
+                    ow = r["kpts"][IDX[f"{other}_wrist"]] if r else None
+                    ann[f].append((f"  {other} hand: OPPOSITE DROP", (0, 0, 255), ow))
+            if p["return_drop"]:
+                for f in range(p["end"] + 1, p["end"] + 1 + round(return_window_s * fps)):
+                    ann.setdefault(f, []).append((f"{IDENTITY_LABELS[ident]} {p['hand']}: RETURN DROP", (0, 0, 255), None))
+    return ann
+
+
+def draw_events(frame: np.ndarray, items: list) -> np.ndarray:
+    """Event labels top-left (below the uncertainty banner) and a ring on each involved wrist."""
+    for i, (text, colour, wrist) in enumerate(items):
+        y = 70 + 28 * i
+        cv2.putText(frame, text, (12, y), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 0), 4, cv2.LINE_AA)
+        cv2.putText(frame, text, (12, y), cv2.FONT_HERSHEY_SIMPLEX, 0.8, colour, 2, cv2.LINE_AA)
+        if wrist is not None:
+            cv2.circle(frame, (int(wrist[0]), int(wrist[1])), 14, colour, 3, cv2.LINE_AA)
+    return frame

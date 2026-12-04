@@ -6,6 +6,7 @@ Stages so far:
   track   -> 02_tracks.json, 02_tracks.mp4    (ByteTrack IDs; pick Subject/Opponent from here)
   select  -> 03_boxers.json, 03_boxers.mp4    (Subject/Opponent across overlaps; needs --subject/--opponent)
   pose    -> 04_poses.jsonl, 04_pose_summary.json, 04_pose_overlay.mp4  (RTMPose, Body scale, coverage)
+  events  -> 05_features.jsonl, 06_events.json, 06_events.mp4  (Punches, Return/Opposite drop; --stance)
 A stage skips itself when its artifacts exist, unless --force is given or an earlier stage re-ran.
 """
 
@@ -18,8 +19,10 @@ from pathlib import Path
 
 from src.artifacts import ClipArtifacts
 from src.config import DET_MODELS, POSE_MODELS, Config
+from src.events import find_events
+from src.features import build_features
 from src.pose import analyse, estimate
-from src.render import draw_frame_index, draw_identities, draw_poses, draw_tracks
+from src.render import draw_events, draw_frame_index, draw_identities, draw_poses, draw_tracks, event_annotations
 from src.select_boxers import select
 from src.track import ByteTracker, summarize
 from src.video import VideoMeta, iter_frames, probe, video_writer
@@ -34,6 +37,10 @@ BOXERS_VIDEO = "03_boxers.mp4"
 POSES = "04_poses.jsonl"
 POSE_SUMMARY = "04_pose_summary.json"
 POSE_VIDEO = "04_pose_overlay.mp4"
+FEATURES = "05_features.jsonl"
+EVENTS = "06_events.json"
+EVENTS_VIDEO = "06_events.mp4"
+EVENT_PARAMS = ("punch_", "event_", "guard_", "habit_", "return_")
 
 
 def parse_timestamp(s: str) -> float:
@@ -245,11 +252,7 @@ def stage_pose(art: ClipArtifacts, meta: dict, boxers: dict, cfg: Config, device
     records, summary = analyse(raw, bframes, meta["rounds"], fps, cfg)
     summary["cache_key"] = key
 
-    tmp = art.path(POSES).with_suffix(".jsonl.tmp")
-    with open(tmp, "w", encoding="utf-8") as fh:
-        for r in records:
-            fh.write(json.dumps(r, separators=(",", ":")) + "\n")
-    tmp.replace(art.path(POSES))
+    _write_jsonl(art.path(POSES), records)
 
     v = meta["video"]
     with video_writer(art.path(POSE_VIDEO), fps, (v["width"], v["height"])) as w:
@@ -272,6 +275,67 @@ def stage_pose(art: ClipArtifacts, meta: dict, boxers: dict, cfg: Config, device
     return summary, True
 
 
+def _read_jsonl(path: Path) -> list[dict]:
+    with open(path, encoding="utf-8") as fh:
+        return [json.loads(line) for line in fh]
+
+
+def _write_jsonl(path: Path, rows: list[dict]):
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        for r in rows:
+            fh.write(json.dumps(r, separators=(",", ":")) + "\n")
+    tmp.replace(path)
+
+
+def event_params(cfg: Config) -> dict:
+    return {k: v for k, v in cfg.to_dict().items() if k.startswith(EVENT_PARAMS)}
+
+
+def stage_events(art: ClipArtifacts, meta: dict, boxers: dict, pose_summary: dict, cfg: Config,
+                 stance: str | None, force: bool) -> tuple[dict, bool]:
+    key = {"pose": pose_summary["cache_key"], "stance": stance, "params": event_params(cfg)}
+    if not force and art.exists(FEATURES, EVENTS, EVENTS_VIDEO):
+        cached = art.read_json(EVENTS)
+        if cached.get("cache_key") == key:
+            print(f"[events] cached: {art.path(EVENTS)}")
+            return cached, False
+
+    fps = meta["video"]["fps"]
+    poses = _read_jsonl(art.path(POSES))
+    scales = {i: b["px"] for i, b in pose_summary["body_scale"].items()}
+    features = build_features(poses, boxers["frames"], scales, cfg)
+    _write_jsonl(art.path(FEATURES), features)
+    events = find_events(features, fps, cfg, stance, meta["rounds"])
+    events["params"] = event_params(cfg)
+    events["warnings"] = list(meta["protocol_warnings"])
+    if stance is None:
+        events["warnings"].append("no_stance: Lead/Rear hand not set (pass --stance orthodox|southpaw)")
+    events["cache_key"] = key
+
+    ann = event_annotations(events, poses, fps, cfg.return_window_s)
+    v = meta["video"]
+    with video_writer(art.path(EVENTS_VIDEO), fps, (v["width"], v["height"])) as w:
+        for i, frame in iter_frames(art.clip):
+            if i >= len(poses):
+                break
+            out = draw_poses(frame, boxers["frames"][i], poses[i])
+            w.write(draw_frame_index(draw_events(out, ann.get(i, [])), i, fps))
+    art.write_json(EVENTS, events)  # last: its presence means the stage finished
+
+    for ident, data in events["boxers"].items():
+        ps = data["punches"]
+        by = {h: sum(p["hand"] == h for p in ps) for h in ("left", "right")}
+        rd = sum(p["return_drop"] is True for p in ps)
+        od = sum(p["opposite_drop"] is True for p in ps)
+        print(f"[events] {ident}: {len(ps)} Punches (L {by['left']}, R {by['right']}); "
+              f"Return drop {rd}, Opposite drop {od} (counts only, no Flags before M5)")
+    for wmsg in events["warnings"]:
+        print(f"[events] warning: {wmsg}")
+    print(f"[events] -> {art.path(EVENTS_VIDEO)}")
+    return events, True
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m src.run", description=__doc__.splitlines()[0])
     ap.add_argument("clip", type=Path)
@@ -279,6 +343,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--opponent", type=int, help="track ID of the Opponent (from 02_tracks.mp4)")
     ap.add_argument("--at", help="time you read the IDs at in 02_tracks.mp4, e.g. 0:12.5 "
                                  "(default: first moment both are visible and apart)")
+    ap.add_argument("--stance", choices=("orthodox", "southpaw"),
+                    help="the Subject's Stance, for Lead/Rear hand (orthodox = left hand leads)")
     ap.add_argument("--rounds", help="e.g. 0:00-3:00,4:00-7:00 (default: whole clip is round 1)")
     ap.add_argument("--outputs", type=Path, default=Path("outputs"))
     ap.add_argument("--det", choices=sorted(DET_MODELS), default=Config.det_model,
@@ -307,7 +373,8 @@ def main(argv: list[str] | None = None) -> int:
                   "(pick IDs from a moment the two boxers are apart)")
         else:
             boxers, ran = stage_select(art, meta, tracks, args.subject, args.opponent, args.at, args.force or ran)
-            stage_pose(art, meta, boxers, cfg, args.device, args.force or ran)
+            pose_summary, ran = stage_pose(art, meta, boxers, cfg, args.device, args.force or ran)
+            stage_events(art, meta, boxers, pose_summary, cfg, args.stance, args.force or ran)
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2

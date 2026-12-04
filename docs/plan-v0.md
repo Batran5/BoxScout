@@ -28,6 +28,8 @@ One gym clip in → pose overlay video, a per-round + pooled habit stats JSON, a
 3. **Pose**: RTMPose on the two selected boxes. Keypoints with confidence < 0.3 are masked (NaN), not filled in. Identity-uncertain frames are skipped (their boxes may be the wrong boxer).
 4. **Normalise**: **Body scale** = one median upright torso length per boxer per clip (torso = hip centre to shoulder centre, upright = within 30° of vertical; fewer than 20 upright frames falls back to all frames with a warning). A frame is unreliable when its torso length is more than 35% off Body scale. **Visibility coverage** is recorded per hand (shoulder, elbow and wrist all visible), per round and pooled, over all frames and over identity-certain frames.
 5. **Punch events**: the wrist moves away from the same-side shoulder fast enough (in Body scale/s) and the elbow opens past ~150°, then the arm retracts. Each event stores the hand, its peak frame, reach, and inter-boxer distance.
+   - Also required (added 2026-12-04 after real-footage false positives): the arm points towards the Opponent, the torso is within 50° of vertical, the wrist ends above the boxer's own hips, and no frame of the Punch is identity-uncertain, unreliable or missing a pose. Nothing is interpolated across gaps.
+   - All thresholds are in `config.py` (`punch_*`, `event_*`) and are tuned with `python -m src.evaluate --tune BOXER`.
 6. **Habits for each Punch** (yes/no):
    - **Return drop**: the punching hand is **Guard down** (wrist below the shoulder line) for ≥ ~100 ms within 0.5 s after the Punch retracts.
    - **Opposite drop**: the other hand is Guard down during the Punch.
@@ -77,7 +79,7 @@ Artifacts go in `outputs/<clip_stem>/`: `00_meta.json`, `01_detections.json`, `0
   - `03_boxers.mp4` shows only the two fighters
 - **M3 Pose**: skeleton overlay, Body scale, coverage. Deliverable #1. *Done* (2026-12-04): see Findings log.
 - **M3.5 Labeller**: `python -m src.label <clip> --role subject --boxer NAME`: L/R keys mark Punches, space pauses, ← steps back, output goes to CSV. Start building the Evaluation set (≥200 Punches, ≥2 Subjects). *Tool done* (2026-12-04); the Evaluation set itself still needs boxing footage (Harmony4D is MMA at 20 fps with few punches, so it can't be used for this).
-- **M4 Events + Habits**: tune thresholds on boxer 1 and report precision/recall on boxer 2. *Done when* both are ≥ 0.7 on the boxer the thresholds weren't tuned on.
+- **M4 Events + Habits**: tune thresholds on boxer 1 and report precision/recall on boxer 2. *Done when* both are ≥ 0.7 on the boxer the thresholds weren't tuned on (strict: the hand must match too). *Built* (2026-12-04): `05_features.jsonl`, `06_events.json`, `06_events.mp4`, `--stance`, `src.evaluate` with `--tune`. **Done-test not run yet: it needs Evaluation-set labels on boxing footage.**
 - **M5 Report**: pooled stats, Flags, Evidence clips, warnings. Deliverable #2.
 
 ## Verification
@@ -141,3 +143,8 @@ Artifacts go in `outputs/<clip_stem>/`: `00_meta.json`, `01_detections.json`, `0
   - **The Identity-uncertain rule is also a pose-quality filter:** L/R wrist swaps on overlapping frames fall from 5–12% (every frame) to 0.3–0.4% (frames the pipeline keeps).
   - Pipeline `matched` is 49% / 66% of true person-frames: the rest are identity-uncertain frames (no pose) or missed boxes. For MMA that's expected; it should be much higher on boxing.
   - Truth joints are SMPL, a little inside the body compared with COCO, so absolute numbers carry a small shared bias. Compare models with each other, not with published COCO numbers.
+- **2026-12-04, M4 built; sanity run on Harmony4D MMA (no labels, so no precision/recall).** Thresholds are the untuned defaults.
+  - cam16: Subject 0, Opponent 1 Punch. cam04: Subject 3, Opponent 1. 20 fps, MMA, so `fps<50` blocks Flags anyway.
+  - The first run caught the Opponent **crawling on the floor** as a Punch: its torso length looked normal (horizontal, seen side-on) and the image tilt read 48°. Two rules were added: torso within 50° of vertical, and the wrist ends above the hips. That false positive is gone.
+  - The remaining detections look like **hand-fighting reaches** (arm shot out at the opponent, straight elbow, pulled back), not clear strikes. That's exactly what the labels will settle. MMA guards are low, so Opposite drop fires on almost every detection; that's expected and boxing-specific.
+  - **Cameras disagree:** cam04's Subject Punches at 6.6 s, 9.95 s and 12.3 s weren't found on cam16. At 12.3 s cam16 had the frames as identity-uncertain. At 9.95 s cam16 sees the same arm already held out (rise ~0.2 Body scale, below the 0.3 threshold). Extension measured in 2D depends on the viewing angle, which is why the Capture protocol insists on side-on footage, and why tuning must use footage filmed that way.

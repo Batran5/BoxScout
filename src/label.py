@@ -154,6 +154,17 @@ def load_labels(path: Path, boxer: str, role: str) -> list[Mark]:
     return sorted(Mark(int(r["frame"]), r["hand"]) for r in rows)
 
 
+def load_labels_any(path: Path) -> tuple[str, list[Mark]]:
+    """A labels file for whoever it was written for -> (boxer name, marks). For evaluation."""
+    with open(path, newline="", encoding="utf-8") as fh:
+        rows = list(csv.DictReader(fh))
+    names = {r["boxer"] for r in rows}
+    if len(names) > 1:
+        raise ValueError(f"{path} mixes boxers {sorted(names)}")
+    boxer = names.pop() if names else Path(path).stem
+    return boxer, load_labels(path, boxer, rows[0]["role"]) if rows else []
+
+
 # ---------------------------------------------------------------- UI (OpenCV window)
 
 class FrameSource:
