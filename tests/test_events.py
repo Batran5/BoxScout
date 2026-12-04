@@ -266,7 +266,15 @@ def test_no_punch_and_no_guard_down_when_the_torso_is_horizontal():
 def test_a_fast_extension_ending_below_the_hips_is_not_a_punch():
     low = (60.0, 0.0)  # straight arm pointing down-forward, wrist ends at y~261 (a reach for the legs)
     frames = scripted(left=lambda f: jab_angles(f, peak=low))
-    for k in frames:  # crouched: hips up at y=240, so that wrist ends below them
-        k[IDX["left_hip"], 1] = k[IDX["right_hip"], 1] = 240
+    for k in frames:  # crouched: hips up at y=220, so that wrist ends ~0.6 Body scales below them
+        k[IDX["left_hip"], 1] = k[IDX["right_hip"], 1] = 220
     assert events_for(frames) == []
     assert len(events_for(scripted(left=lambda f: jab_angles(f, peak=low)))) == 1  # same arm, hips at 270: above
+
+
+def test_a_body_shot_ending_a_little_below_the_hips_is_a_punch():
+    low = (60.0, 0.0)
+    frames = scripted(left=lambda f: jab_angles(f, peak=low))
+    for k in frames:  # hips at y=240: wrist ends ~0.3 Body scales below them, like a jab to the body
+        k[IDX["left_hip"], 1] = k[IDX["right_hip"], 1] = 240
+    assert len(events_for(frames)) == 1

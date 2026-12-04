@@ -51,6 +51,8 @@ class Config:
     punch_max_return_s: float = 0.6  # the arm must come back within this
     punch_return_frac: float = 0.5  # "came back" = lost this share of the rise
     punch_refractory_s: float = 0.1  # two Punches by the same hand can't peak closer than this
+    punch_min_above_hips: float = -0.5  # wrist at the peak at least this high above the hip centre (Body scales):
+    # body shots end near hip height (down to -0.3 seen), a hand on the floor / reach for the legs much lower (-0.74)
     event_max_tilt_deg: float = 50.0  # torso further than this from vertical (e.g. on the floor): no Punch, no Guard down
 
     # Habits (src/features.py).

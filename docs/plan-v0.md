@@ -62,8 +62,6 @@ src/
   label.py          # keyboard labeller for the Evaluation set
   evaluate.py       # precision/recall of Punch events vs labels
   eval_tracks.py    # boxes/identities vs true boxes
-  eval_pose.py      # arm keypoints vs true joints (pipeline output, or a model on true boxes)
-  import_harmony4d.py  # one Harmony4D camera -> clip + .gt.json + .gt_pose.json (safe unpickling)
 tests/              # synthetic skeleton/track unit tests; one slow end-to-end smoke test
 data/labels/        # Evaluation set CSVs <clip>.<role>.csv: time_s, frame, boxer, role, hand (git-ignored with the rest of data/)
 ```
@@ -86,10 +84,10 @@ Artifacts go in `outputs/<clip_stem>/`: `00_meta.json`, `01_detections.json`, `0
 - `uv run pytest`: synthetic tests with known answers (a scripted jab gives 1 Punch; a scripted dropped right hand gives Opposite drop = yes), Wilson bounds checked against reference values, and Flag gating checked at the edges (n = 29 vs 30, coverage 59% vs 60%).
 - `uv run pytest -m slow`: end-to-end on a generated clip; every artifact exists and validates.
 - `uv run python -m src.evaluate`: precision/recall per boxer against the Evaluation set.
-- `uv run python -m src.eval_pose <clip> [--model s|m|x]`: arm keypoints against true joints (Harmony4D). Use it before changing pose model, masking threshold or keypoint cleaning.
 - Manual: watch each stage's mp4 on a real clip, and check that every Evidence clip actually shows the Habit it claims.
 
 ## Findings log
+- *2026-12-04: the Harmony4D MMA data, `src/import_harmony4d.py` and `src/eval_pose.py` were removed (no boxing strikes in it; recover from git history `055f2b1` if joint ground truth is ever needed). Entries below that used it are kept as history.*
 - **2026-12-03, M1 on Harmony4D MMA (test/15_mma4, cam16, 741 frames at 20 fps, 1080p).** Run `python -m src.eval_tracks outputs/h4d_mma4_cam16/02_tracks.json data/clips/h4d_mma4_cam16.gt.json` to reproduce.
   - YOLOX-tiny finds each fighter in 96–97% of frames (27.6 fps on CPU at 1080p).
   - ByteTrack splits each fighter over 4–5 IDs with 5–8 switches, and one ID swaps between the fighters. 9 of 11 switches happen during or right after heavy overlap (box IoU ≥ 0.4).
@@ -148,3 +146,33 @@ Artifacts go in `outputs/<clip_stem>/`: `00_meta.json`, `01_detections.json`, `0
   - The first run caught the Opponent **crawling on the floor** as a Punch: its torso length looked normal (horizontal, seen side-on) and the image tilt read 48°. Two rules were added: torso within 50° of vertical, and the wrist ends above the hips. That false positive is gone.
   - The remaining detections look like **hand-fighting reaches** (arm shot out at the opponent, straight elbow, pulled back), not clear strikes. That's exactly what the labels will settle. MMA guards are low, so Opposite drop fires on almost every detection; that's expected and boxing-specific.
   - **Cameras disagree:** cam04's Subject Punches at 6.6 s, 9.95 s and 12.3 s weren't found on cam16. At 12.3 s cam16 had the frames as identity-uncertain. At 9.95 s cam16 sees the same arm already held out (rise ~0.2 Body scale, below the 0.3 threshold). Extension measured in 2D depends on the viewing angle, which is why the Capture protocol insists on side-on footage, and why tuning must use footage filmed that way.
+- **2026-12-04, first real boxing clip (`boxing_clip1`, adult gym sparring, 160 s, 30 fps, handheld camera that pans with the action; no labels yet).** Subject = green headguard (seed track 133), Opponent = red headguard (seed 130), seeded at 80 s.
+  - Breaks the Capture protocol twice: 30 fps (`fps<50` warning) and a moving camera. Both boxers stay well in frame and are large (Body scale ~250–270 px).
+  - 29% of frames are identity-uncertain (1382 / 4799). The two boxers share many track IDs across the clip (23, 31, 75, 99, 101, 130, 133, 300 appear in both), because the panning camera breaks tracks and re-linking hands the new pieces to whoever is nearest. Spot-checks at 22.9 s and 70.7 s had the right person labelled. Before scoring, check `03_boxers.mp4` for swaps.
+  - Wrists are seen on 93–98% of certain frames.
+  - **Punches: Subject 11, Opponent 5 in 160 s.** That is far too few for sparring. The extension threshold is the likely cause: p95 extension is only 0.87–1.04 Body scales, and the minimum peak is 0.8. A jab at 22.9 s was a real Punch. Precision and recall can't be measured until the clip is labelled.
+  - **Guard down is miscalibrated for gloved boxers.** The wrist sits below the shoulder line on 90–97% of certain frames, even with the gloves up at the chin, because the wrist keypoint is at the base of a large glove. So Return drop and Opposite drop say "yes" on almost every Punch. `guard_margin` (now 0) needs tuning on labelled boxing, or the rule should use guard height relative to the nose instead.
+- **2026-12-04, first labels and tuning on `boxing_clip1`** (green = Subject, 34 Punches labelled; red = Opponent, 23). `python -m src.evaluate data/clips/boxing_clip1.mp4 [--tune green|red]`, tolerance 0.25 s.
+  - **Half the labels fall on identity-uncertain frames** (green 17 of 34, red 14 of 23) and are left out. At sparring range the two boxes overlap most of the time. This, not the thresholds, is the biggest limit on recall.
+  - On the remaining labels, defaults (after the body-shot fix below) give strict P/R: green 0.67 / 0.47, red 0.20 / 0.11.
+  - `--tune green` → green 0.67 / 0.59, red 0.17 / 0.11 (held out). `--tune red` → red 0.50 / 0.11, green 0.71 / 0.29 (held out). **The tuned values don't carry over between boxers, so config was not changed.** With 17 and 9 usable labels, the grid is fitting noise. **M4 done-test: not met.**
+  - Why green's Punches are missed, one rule each: frames missing at the peak because of identity-uncertain or masked joints (4), peak extension 0.70–0.78 just under 0.8 (3), wrist below the hips on **body shots** (3, fixed below), rise too small because the arm was already partly out (1), bent elbow (1).
+  - **Fix: body shots count.** The "wrist ends above the hips" rule (added against the MMA floor crawl, wrist 0.74 Body scales below the hips) threw away jabs to the body (wrist 0.01–0.29 below). It is now `punch_min_above_hips = -0.5`, tested both ways.
+  - **Red's unmatched detections are defensive movements:** parrying the incoming jab at 106 s, and the arm swinging open at 133.8 s. They are fast, straight and point towards the Opponent, so the current features can't tell them from a Punch.
+  - Red's own misses are mostly frames with no usable pose, or gaps in the pose during the movement (masked wrist, glove covering it): 30 fps gives only 3–4 frames for the outward phase.
+- **2026-12-04, fewer identity-uncertain frames on `boxing_clip1`.**
+  - **Cause.** Only 91 frames were uncertain because the boxes overlapped. 1242 were uncertain because "one boxer is missing". In those frames the missing boxer was detected and tracked right beside the other (box IoU 0.1–0.4) but never assigned, for two reasons:
+    - Every frame with overlap > 0.15 became a one-frame segment (3390 of 4171 segments), so the boxer kept losing their label.
+    - The colour reading was then mixed with the other boxer (about 0.45 from both profiles) or shifted by the handheld camera, and so failed the 0.42 appearance limit.
+  - Simply raising the limit to 0.48 let the in-ring **coach** take the Opponent for 340 frames. Both boxers wear white shirts, so the torso band can't tell the coach from a boxer.
+  - **Fix:**
+    - The Appearance profile now averages the torso band with a **head band** (top 20% of the box: headguard, often the gloves). Boxers' segments sit ≤ 0.47 from their own profile, the coach and bystanders ≥ 0.54, and the limit stays 0.42.
+    - `cut_iou` 0.15 → 0.35 and `uncertain_iou` 0.2 → 0.3: a little overlap is normal at sparring range.
+    - The select stage's cache key now includes its params.
+    - Two new tests: same-shirt boxers told apart by headguard; IoU-0.2 sparring range keeps identities.
+  - **Result:**
+    - Uncertain frames 1382 → 702 (29% → 15%). Labels left out 31 → 12 of 57. No coach or bystander track is assigned.
+    - The frames where a boxer was on the other's track are all marked uncertain.
+    - Spot-checked 46.7 s and 152.7 s, which were missing before: both boxers are correct.
+  - **Scores on the larger usable set** (green 26, red 19 labels): defaults give strict P/R green 0.60 / 0.35, red 0.29 / 0.10. Tuned on green: green 0.54 / 0.54, red 0.20 / 0.16 (held out). Tuned on red: red 0.33 / 0.16, green 0.46 / 0.46 (held out).
+  - **The punch detector is now the bottleneck,** not identity: most usable labels are still missed. Next: the per-rule misses (gaps in the pose, peak extension just under threshold, small rise), and parries counted as Punches.

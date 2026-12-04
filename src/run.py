@@ -23,7 +23,7 @@ from src.events import find_events
 from src.features import build_features
 from src.pose import analyse, estimate
 from src.render import draw_events, draw_frame_index, draw_identities, draw_poses, draw_tracks, event_annotations
-from src.select_boxers import select
+from src.select_boxers import SelectParams, select
 from src.track import ByteTracker, summarize
 from src.video import VideoMeta, iter_frames, probe, video_writer
 
@@ -199,7 +199,8 @@ def stage_select(art: ClipArtifacts, meta: dict, tracks: dict, subject: int, opp
     if not force and art.exists(BOXERS, BOXERS_VIDEO):
         cached = art.read_json(BOXERS)
         same_anchor = at_frame is None or cached.get("seed_frame") == at_frame
-        if cached["seeds"] == {"subject": subject, "opponent": opponent} and same_anchor:
+        same_params = cached.get("params") == json.loads(json.dumps(dataclasses.asdict(SelectParams())))
+        if cached["seeds"] == {"subject": subject, "opponent": opponent} and same_anchor and same_params:
             print(f"[select] cached: {art.path(BOXERS)}")
             return cached, False
 

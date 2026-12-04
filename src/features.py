@@ -8,7 +8,7 @@ Per boxer, per hand, per frame:
   elbow_deg  elbow angle, 180 = straight arm
   guard_down wrist below the shoulder line (+ cfg.guard_margin); None when it can't be told
   guard_h    wrist height above the nose (positive = above), for the continuous guard measure
-  above_hips wrist height above the hip centre (positive = above); a Punch must end above the hips
+  above_hips wrist height above the hip centre (positive = above); a Punch can't end far below them
 Per boxer, per frame: facing (+1 opponent is to the right in the image, -1 left), from box centres,
 and tilt_deg, the torso's angle from vertical (Guard down is left unset past cfg.event_max_tilt_deg).
 Per frame: distance between hip centres, divided by the mean of the two Body scales.

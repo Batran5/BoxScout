@@ -6,8 +6,9 @@ A Punch (by one hand) is an extension peak that:
   - has a nearly straight elbow at the peak (>= punch_min_elbow_deg)
   - comes back: loses punch_return_frac of the rise within punch_max_return_s
   - points towards the Opponent (when the Opponent's side is known)
-  - is thrown upright: torso within event_max_tilt_deg of vertical at the peak, and the wrist ends
-    above the boxer's own hips (a hand on the floor, or reaching for the legs, is not a Punch)
+  - is thrown upright: torso within event_max_tilt_deg of vertical at the peak, and the wrist ends no
+    lower than punch_min_above_hips Body scales below the boxer's own hips (body shots count; a hand on
+    the floor, or reaching for the legs, does not)
 Frames with no pose or identity-uncertain frames break a Punch: no event is guessed across them.
 Hooks and uppercuts mostly fail the straight-elbow test: expected under-count in v0.
 """
@@ -40,7 +41,7 @@ def detect_punches(s: dict[str, np.ndarray], fps: float, cfg) -> list[dict]:
             continue
         if np.isnan(tilt[p]) or tilt[p] > cfg.event_max_tilt_deg:
             continue
-        if not np.isnan(s["above_hips"][p]) and s["above_hips"][p] <= 0:
+        if not np.isnan(s["above_hips"][p]) and s["above_hips"][p] < cfg.punch_min_above_hips:
             continue
         # outward phase: walk back while the arm was getting shorter (small noise tolerated)
         t = p

@@ -131,6 +131,42 @@ def test_overlap_cuts_segments():
     assert per_frame[0][1] == per_frame[10][1]
 
 
+def test_same_shirt_boxers_are_told_apart_by_headguard():
+    """Sparring kit: both in the same white shirt, red vs blue headguard (top fifth of the box)."""
+    tracks, _, truth = scene_swap_through_overlap()
+    white = (230, 230, 230)
+    frames = []
+    for tr, f in zip(tracks, range(60)):
+        rb, bb = (box_at(r) for r in ((200 + 6 * f, 600 - 6 * f) if f < 25 else (400, 400) if f < 31
+                                      else (400 - 6 * (f - 31), 400 + 6 * (f - 31))))
+        img = draw([(rb, white), (bb, white)])
+        img[100:140, int(rb[0]):int(rb[2])] = RED
+        img[100:140, int(bb[0]):int(bb[2])] = BLUE
+        frames.append(img)
+    out = run_select(tracks, frames)
+    assert "similar_appearance" not in out["warnings"]
+    for f, want in enumerate(truth):
+        rec = out["frames"][f]
+        if want is not None and not rec["uncertain"]:
+            assert rec["track_ids"] == want, f"frame {f}: {rec['track_ids']} != {want}"
+    assert sum(not out["frames"][f]["uncertain"] for f in range(31, 60)) >= 20
+
+
+def test_a_little_overlap_at_sparring_range_keeps_identities():
+    """Two boxers 40 px apart (box IoU 0.2) for a while: no segment cut, no identity-uncertain frames."""
+    tracks, frames = [], []
+    for f in range(40):
+        gap = 200 if f < 10 else 40  # apart, then at sparring range
+        rb, bb = box_at(400 - gap / 2), box_at(400 + gap / 2)
+        tracks.append([{"id": 1, "box": rb}, {"id": 2, "box": bb}])
+        frames.append(draw([(rb, RED), (bb, BLUE)]))
+    segs, per_frame = build_segments(tracks, SelectParams())
+    assert per_frame[15][1] == per_frame[39][1] and per_frame[15][2] == per_frame[39][2]
+    out = run_select(tracks, frames)
+    assert not any(rec["uncertain"] for rec in out["frames"][10:])
+    assert all(rec["track_ids"] == {"subject": 1, "opponent": 2} for rec in out["frames"])
+
+
 def test_cli_select_needs_both_ids(tmp_path, capsys):
     clip = tmp_path / "c.mp4"
     clip.write_bytes(b"")  # never opened: argument errors come first

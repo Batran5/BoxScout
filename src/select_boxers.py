@@ -6,7 +6,9 @@ and when they separate the track may come out on the wrong person. So:
 1. **Segments.** Each track is cut into segments wherever it might have jumped people: when its
    box overlaps another person's box, or its width suddenly jumps (two people merged into one box).
    Inside a segment the person is assumed to be the same one.
-2. **Appearance profiles.** A colour histogram of the torso-to-shorts band of each box. The
+2. **Appearance profiles.** Colour histograms of two bands of each box, averaged: the torso-to-shorts
+   band and the head band (headguard, hair; often the gloves in guard). In sparring both boxers can
+   wear the same shirt, while headguards usually differ, and a coach or bystander has none. The
    Subject and Opponent profiles start from the seed tracks' segments at the moment the IDs were
    read, then get refined: after a first labelling pass, each profile is rebuilt from every
    segment confidently labelled as that boxer, and labelling runs again.
@@ -20,12 +22,13 @@ and when they separate the track may come out on the wrong person. So:
    Segments that are never clearly apart from someone (pure overlap) only have a mixed colour
    reading, so they can be followed but never get a permanent label.
 4. **Identity-uncertain frames.** Flagged so later stages leave them out:
-   - the two identities' boxes overlap;
+   - the two identities' boxes overlap a lot (a little overlap is normal at sparring range);
    - one boxer is invisible while the other is visible (with a fixed camera that almost always
      means hidden behind, or merged into one box with, the other);
    - the colour reading can't tell the two apart (within the tie margin).
 """
 
+import dataclasses
 from dataclasses import dataclass, field
 
 import cv2
@@ -43,7 +46,11 @@ class SelectParams:
     hist_bins: tuple[int, int, int] = (8, 4, 4)  # H, S, V. V matters: grey vs black kit differ in brightness
     band_y: tuple[float, float] = (0.2, 0.75)  # torso-to-shorts slice of the box height
     band_x: tuple[float, float] = (0.25, 0.75)  # central slice of the width (less background)
-    cut_iou: float = 0.15  # a track's box overlapping another person's box this much cuts its segment
+    head_band_y: tuple[float, float] = (0.0, 0.2)  # head slice of the box height (headguard)
+    head_band_x: tuple[float, float] = (0.2, 0.8)  # wider than the torso slice: the head moves side to side
+    cut_iou: float = 0.35  # a track's box overlapping another person's box this much cuts its segment
+                           # (boxers at sparring range overlap by 0.1-0.35 most of the time; ByteTrack
+                           # keeps them apart there, and cutting at 0.15 lost the boxer for seconds)
     clean_iou: float = 0.02  # a frame is a clean colour reading only if its box overlaps nobody beyond this
                              # (a half-tangled box's colour band contains part of the other boxer)
     cut_width_jump: float = 0.35  # relative width change frame-to-frame that signals a merge/split
@@ -58,7 +65,7 @@ class SelectParams:
                              # diagonal (fixed camera: a background bystander is much smaller; the
                              # diagonal barely changes when a boxer crouches, unlike the height)
     size_memory_s: float = 2.0  # "typical" = median diagonal over this much recent history
-    uncertain_iou: float = 0.2  # Subject/Opponent boxes overlapping this much -> identity-uncertain
+    uncertain_iou: float = 0.3  # Subject/Opponent boxes overlapping this much -> identity-uncertain
     hidden_s: float = 10.0  # a boxer missing while the other is visible, and seen within this long
                            # (before or after), is taken to be hidden behind / merged with them
     similar_dist: float = 0.15  # profiles closer than this -> similar_appearance warning
@@ -68,10 +75,19 @@ class SelectParams:
 # --- appearance ---
 
 def box_hist(frame: np.ndarray, box, p: SelectParams) -> np.ndarray | None:
+    """Appearance of one box: torso band and head band histograms, averaged (each half sums to 0.5)."""
+    torso = _band_hist(frame, box, p.band_y, p.band_x, p)
+    head = _band_hist(frame, box, p.head_band_y, p.head_band_x, p)
+    if torso is None or head is None:
+        return None
+    return np.concatenate([torso, head]) / 2
+
+
+def _band_hist(frame: np.ndarray, box, band_y, band_x, p: SelectParams) -> np.ndarray | None:
     x1, y1, x2, y2 = box
     w, h = x2 - x1, y2 - y1
-    ya, yb = int(y1 + p.band_y[0] * h), int(y1 + p.band_y[1] * h)
-    xa, xb = int(x1 + p.band_x[0] * w), int(x1 + p.band_x[1] * w)
+    ya, yb = int(y1 + band_y[0] * h), int(y1 + band_y[1] * h)
+    xa, xb = int(x1 + band_x[0] * w), int(x1 + band_x[1] * w)
     ya, xa = max(ya, 0), max(xa, 0)
     yb, xb = min(yb, frame.shape[0]), min(xb, frame.shape[1])
     if yb - ya < 4 or xb - xa < 4:
@@ -425,6 +441,7 @@ def select(track_frames: list[list[dict]], frames_iter, subject_id: int, opponen
     summary["frames"] = n
     return {
         "seeds": {SUBJECT: subject_id, OPPONENT: opponent_id},
+        "params": dataclasses.asdict(p),
         "seed_frame": at_frame,
         "profile_distance": round(profile_dist, 3),
         "warnings": warnings,

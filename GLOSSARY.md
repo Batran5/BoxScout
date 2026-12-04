@@ -67,7 +67,7 @@ A frame where the Subject and Opponent overlap so much that they could be swappe
 _Avoid_: Clinch frame (a clinch is the cause, not the definition)
 
 **Appearance profile**:
-How a boxer looks in a clip (mainly their clothing colours), learned while they're clearly apart from the Opponent and used to tell the two apart again after they overlap.
+How a boxer looks in a clip (the colours of their torso-to-shorts band and of their head band, i.e. clothing and headguard), learned while they're clearly apart from the Opponent and used to tell the two apart again after they overlap.
 _Avoid_: Signature, colour ID, re-ID features
 
 ### Evidence
