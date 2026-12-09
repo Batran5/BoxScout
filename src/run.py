@@ -7,6 +7,7 @@ Stages so far:
   select  -> 03_boxers.json, 03_boxers.mp4    (Subject/Opponent across overlaps; needs --subject/--opponent)
   pose    -> 04_poses.jsonl, 04_pose_summary.json, 04_pose_overlay.mp4  (RTMPose, Body scale, coverage)
   events  -> 05_features.jsonl, 06_events.json, 06_events.mp4  (Punches, Return/Opposite drop; --stance)
+  report  -> 07_stats.json, evidence/<habit>_<hand>/NN.mp4  (rates + CIs, Flags, Evidence clips)
 A stage skips itself when its artifacts exist, unless --force is given or an earlier stage re-ran.
 """
 
@@ -22,6 +23,7 @@ from src.config import DET_MODELS, POSE_MODELS, Config
 from src.events import find_events
 from src.features import build_features
 from src.pose import analyse, estimate
+from src.report import build_stats, write_evidence
 from src.render import draw_events, draw_frame_index, draw_identities, draw_poses, draw_tracks, event_annotations
 from src.select_boxers import SelectParams, select
 from src.track import ByteTracker, summarize
@@ -40,6 +42,9 @@ POSE_VIDEO = "04_pose_overlay.mp4"
 FEATURES = "05_features.jsonl"
 EVENTS = "06_events.json"
 EVENTS_VIDEO = "06_events.mp4"
+STATS = "07_stats.json"
+EVIDENCE_DIR = "evidence"
+REPORT_PARAMS = ("flag_", "stats_", "evidence_")
 EVENT_PARAMS = ("punch_", "event_", "guard_", "habit_", "return_")
 
 
@@ -238,7 +243,9 @@ def make_pose_estimator(cfg: Config, device: str):
 
 def stage_pose(art: ClipArtifacts, meta: dict, boxers: dict, cfg: Config, device: str, force: bool) -> tuple[dict, bool]:
     key = {"model": cfg.pose_model, "kpt_thr": cfg.pose_kpt_thr, "seeds": boxers["seeds"],
-           "seed_frame": boxers["seed_frame"]}
+           "seed_frame": boxers["seed_frame"],
+           "body": {k: getattr(cfg, k) for k in ("upright_max_tilt_deg", "body_scale_min_frames",
+                                                  "body_scale_window_s", "torso_tolerance")}}
     if not force and art.exists(POSES, POSE_SUMMARY, POSE_VIDEO):
         cached = art.read_json(POSE_SUMMARY)
         if cached.get("cache_key") == key:
@@ -330,11 +337,39 @@ def stage_events(art: ClipArtifacts, meta: dict, boxers: dict, pose_summary: dic
         rd = sum(p["return_drop"] is True for p in ps)
         od = sum(p["opposite_drop"] is True for p in ps)
         print(f"[events] {ident}: {len(ps)} Punches (L {by['left']}, R {by['right']}); "
-              f"Return drop {rd}, Opposite drop {od} (counts only, no Flags before M5)")
+              f"Return drop {rd}, Opposite drop {od}")
     for wmsg in events["warnings"]:
         print(f"[events] warning: {wmsg}")
     print(f"[events] -> {art.path(EVENTS_VIDEO)}")
     return events, True
+
+
+def stage_report(art: ClipArtifacts, meta: dict, events: dict, pose_summary: dict, cfg: Config,
+                 force: bool) -> tuple[dict, bool]:
+    key = {"events": events["cache_key"],
+           "params": {k: v for k, v in cfg.to_dict().items() if k.startswith(REPORT_PARAMS)}}
+    if not force and art.exists(STATS):
+        cached = art.read_json(STATS)
+        if cached.get("cache_key") == key:
+            print(f"[report] cached: {art.path(STATS)}")
+            return cached, False
+
+    fps = meta["video"]["fps"]
+    features = _read_jsonl(art.path(FEATURES))
+    stats = build_stats(meta, events, features, pose_summary, cfg)
+    n_clips = write_evidence(stats, events, art.path(EVENTS_VIDEO), art.path(EVIDENCE_DIR), fps,
+                             len(features), cfg)
+    stats["cache_key"] = key
+    art.write_json(STATS, stats)  # last: its presence means the stage finished
+
+    for habit, hands in stats["boxers"]["subject"]["habits"].items():
+        for hand, h in hands.items():
+            p = h["pooled"]
+            rate = "-" if p["rate"] is None else f"{p['rate']:.0%} [{p['ci95'][0]:.0%}, {p['ci95'][1]:.0%}]"
+            role = f" ({h['role']})" if h["role"] else ""
+            print(f"[report] subject {habit} {hand}{role}: {p['yes']}/{p['n']} = {rate} -> {h['status']}: {h['reason']}")
+    print(f"[report] {len(stats['flags'])} Flags, {n_clips} Evidence clips -> {art.path(STATS)}")
+    return stats, True
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -375,7 +410,8 @@ def main(argv: list[str] | None = None) -> int:
         else:
             boxers, ran = stage_select(art, meta, tracks, args.subject, args.opponent, args.at, args.force or ran)
             pose_summary, ran = stage_pose(art, meta, boxers, cfg, args.device, args.force or ran)
-            stage_events(art, meta, boxers, pose_summary, cfg, args.stance, args.force or ran)
+            events, ran = stage_events(art, meta, boxers, pose_summary, cfg, args.stance, args.force or ran)
+            stage_report(art, meta, events, pose_summary, cfg, args.force or ran)
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2

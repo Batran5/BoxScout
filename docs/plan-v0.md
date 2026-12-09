@@ -31,7 +31,7 @@ One gym clip in → pose overlay video, a per-round + pooled habit stats JSON, a
    - Also required (added 2026-12-04 after real-footage false positives): the arm points towards the Opponent, the torso is within 50° of vertical, the wrist ends above the boxer's own hips, and no frame of the Punch is identity-uncertain, unreliable or missing a pose. Nothing is interpolated across gaps.
    - All thresholds are in `config.py` (`punch_*`, `event_*`) and are tuned with `python -m src.evaluate --tune BOXER`.
 6. **Habits for each Punch** (yes/no):
-   - **Return drop**: the punching hand is **Guard down** (wrist below the shoulder line) for ≥ ~100 ms within 0.5 s after the Punch retracts.
+   - **Return drop**: the punching hand is **Guard down** (wrist more than 0.7 Body scales below the nose) for ≥ ~100 ms within 0.5 s after the Punch retracts.
    - **Opposite drop**: the other hand is Guard down during the Punch.
    - Continuous guard height relative to the nose is reported too, as a mean with a CI.
 7. **Stats**:
@@ -66,7 +66,7 @@ tests/              # synthetic skeleton/track unit tests; one slow end-to-end s
 data/labels/        # Evaluation set CSVs <clip>.<role>.csv: time_s, frame, boxer, role, hand (git-ignored with the rest of data/)
 ```
 
-Artifacts go in `outputs/<clip_stem>/`: `00_meta.json`, `01_detections.json`, `02_tracks.json/.mp4`, `03_boxers.json/.mp4`, `04_poses.jsonl` + `04_pose_summary.json` + `04_pose_overlay.mp4`, `05_features.jsonl`, `06_events.json`, `07_stats.json`, `overlay.mp4`, `evidence/<habit>/<n>.mp4`.
+Artifacts go in `outputs/<clip_stem>/`: `00_meta.json`, `01_detections.json`, `02_tracks.json/.mp4`, `03_boxers.json/.mp4`, `04_poses.jsonl` + `04_pose_summary.json` + `04_pose_overlay.mp4`, `05_features.jsonl`, `06_events.json` + `06_events.mp4` (the final overlay: identities, skeletons, Punches, Habits), `07_stats.json`, `evidence/<habit>_<hand>/<NN>.mp4`.
 
 ## Milestones
 - **M0 Scaffold**: finish `uv sync` (it was interrupted, so rtmlib isn't installed yet), CLI skeleton, video I/O. *Done when* `uv run python -m src.run clip.mp4` writes `00_meta.json` (including protocol warnings) plus a re-encoded copy of the clip.
@@ -78,7 +78,7 @@ Artifacts go in `outputs/<clip_stem>/`: `00_meta.json`, `01_detections.json`, `0
 - **M3 Pose**: skeleton overlay, Body scale, coverage. Deliverable #1. *Done* (2026-12-04): see Findings log.
 - **M3.5 Labeller**: `python -m src.label <clip> --role subject --boxer NAME`: L/R keys mark Punches, space pauses, ← steps back, output goes to CSV. Start building the Evaluation set (≥200 Punches, ≥2 Subjects). *Tool done* (2026-12-04); the Evaluation set itself still needs boxing footage (Harmony4D is MMA at 20 fps with few punches, so it can't be used for this).
 - **M4 Events + Habits**: tune thresholds on boxer 1 and report precision/recall on boxer 2. *Done when* both are ≥ 0.7 on the boxer the thresholds weren't tuned on (strict: the hand must match too). *Built* (2026-12-04): `05_features.jsonl`, `06_events.json`, `06_events.mp4`, `--stance`, `src.evaluate` with `--tune`. **Done-test not run yet: it needs Evaluation-set labels on boxing footage.**
-- **M5 Report**: pooled stats, Flags, Evidence clips, warnings. Deliverable #2.
+- **M5 Report**: pooled stats, Flags, Evidence clips, warnings. Deliverable #2. *Built* (2026-12-09): `src/stats.py`, `src/report.py`, `report` stage writing `07_stats.json` and Evidence clips. Guard down recalibrated for gloves (2026-12-09). **Still not trustworthy on real footage until M4's done-test passes.**
 
 ## Verification
 - `uv run pytest`: synthetic tests with known answers (a scripted jab gives 1 Punch; a scripted dropped right hand gives Opposite drop = yes), Wilson bounds checked against reference values, and Flag gating checked at the edges (n = 29 vs 30, coverage 59% vs 60%).
@@ -202,3 +202,53 @@ Artifacts go in `outputs/<clip_stem>/`: `00_meta.json`, `01_detections.json`, `0
     - 30 fps, only 3–4 frames for the outward phase, so one masked wrist breaks a Punch
   - Bridging short gaps would mean filling in masked keypoints. **Decided 2026-12-04: keep the no-fill-in rule**; gaps still break a Punch.
   - **Next:** check the three suspected labels, and film footage that follows the Capture protocol (fixed side-on camera, ≥ 50 fps). M4's thresholds only mean anything on that kind of footage.
+- **2026-12-09, M5 built.** `report` stage → `07_stats.json` + `evidence/<habit>_<hand>/NN.mp4`; settings `flag_*`, `stats_*`, `evidence_*` in config.py, all part of its cache key.
+  - Per boxer and punching hand, for each Habit: yes / no / unknown counts and rate with a Wilson 95% CI, pooled and per round. Guard height (wrist above the nose) is a mean with a 1 s moving-block bootstrap CI. Distance is a per-round median and IQR.
+  - **Flag gate (Subject only), in order:**
+    1. Visibility: pooled coverage over all frames is ≥ 60% for every hand the Habit uses (Return drop: the punching hand; Opposite drop: both).
+    2. Evidence: n ≥ 30 known answers.
+    3. Strength: Wilson lower bound ≥ 0.5.
+    4. Protocol: no warnings. A Habit that passes 1–3 on broken-protocol footage is reported as `blocked_by_protocol`, so you can see it *would* be Flagged.
+    The Opponent's numbers are descriptive only.
+  - Evidence clips: up to 10 per Flag, spread evenly over the clip (not the first 10), from `06_events.mp4`, 1.5 s before the Punch starts and after it ends.
+  - Tests check Wilson against published values and every gate at its edge (n 29/30, coverage 59/60%, lower bound either side of 0.5, protocol).
+  - **`boxing_clip1`:** 0 Flags, as expected. Subject Punches L 12 / R 3, all `insufficient_evidence` (and `fps<50` would block them anyway). Coverage is now 80–81% per hand (59% before the identity fix).
+  - **Risk before trusting any Flag:** Return and Opposite drop are "yes" on 100% of this clip's Punches. Guard height sits 0.7–0.85 Body scales *below* the nose, because the wrist keypoint sits at the base of a raised glove. On protocol footage with ≥ 30 Punches these Habits would Flag falsely. Guard down needs recalibrating (a `guard_margin`, or a nose-relative rule) on labelled guard positions first.
+  - Not verified: no real Flag means no real Evidence clip to check by eye. Clip cutting is tested on a synthetic video only.
+- **2026-12-09, Guard down recalibrated.** Old rule (wrist below the shoulder line): Guard down on 90–97% of frames, so Return drop and Opposite drop said "yes" on every Punch.
+  - **Labels:** 96 crops from `boxing_clip1`, one marked wrist each, sampled across the whole range of wrist heights and shuffled. Each was judged by eye as glove up (at or above the chin) or down (clearly below it). 15 were excluded (mid-punch, glove hidden, keypoint off the glove), leaving 44 green and 37 red. Judged by Claude from images, not by a coach: a second opinion on the same crops would firm this up.
+  - **Fitted on green, tested on red** (balanced accuracy):
+
+    | rule | green | red (held out) |
+    |---|---|---|
+    | old: below the shoulder line | 0.55 | 0.55 |
+    | wrist > 0.49 below the shoulder line | 0.85 | 0.74 (0.68 at 0.50: fragile) |
+    | **wrist > 0.7 Body scales below the nose** | 0.79 | **0.80** |
+
+    Adopted the nose rule: `guard_below_nose = 0.7` replaces `guard_margin`. No nose means Guard down is unknown (nothing is guessed).
+  - **On `boxing_clip1`:** Guard down on 46–73% of certain frames, from 90–97%. Green carries a genuinely low guard: 34 of 44 green crops were judged down. Subject Opposite drop on the lead hand is now 8/12. Return drop is still 14/14, and the spot-check at 70.5 s shows both gloves at the hips after the punch, so that "yes" is real.
+  - Note: a boxer whose hands are low most of the time will show Return drop on nearly every Punch. That is what the definition says, but a coach may want it reported next to the boxer's overall Guard-down share.
+- **2026-12-09, pose confidence cutoff test (RTMPose-m, raw output cached once and re-masked).** Strict P/R, green / red:
+
+  | `pose_kpt_thr` | green | red | arm coverage |
+  |---|---|---|---|
+  | 0.3 (current; reproduces the pipeline exactly) | 0.60 / 0.35 | 0.29 / 0.10 | 76–81% |
+  | 0.2 | 0.53 / 0.39 | 0.18 / 0.10 | 82–83% |
+  | 0.15 and 0.1 | 0.50 / 0.39 | 0.18 / 0.10 | 82–83% |
+
+  - **Kept 0.3.** Lower cutoffs add a punch or two for green but cost precision, and add only false positives for red.
+  - **Masked keypoints aren't the cause of the gaps.** In the ±8 frames around labelled punches: green ok 341, uncertain 34, *unreliable 35*, no pose 21, arm keypoint masked 11. Red ok 229, uncertain 40, *unreliable 28*, no pose 20, masked 6. So RTMPose-x (≈ 35 min on CPU) wasn't run: it could only help those 17 frames.
+  - **Finding: one Body scale per clip is wrong for a handheld camera.** The median torso length per 10 s window ranges 0.80–1.50× (green) and 0.79–1.77× (red) of the clip-wide Body scale, as the camera moves closer and further. Extension and speed thresholds therefore shift over the clip, and whole stretches get marked unreliable (torso > 35% off). Candidate fix: a rolling Body scale (median upright torso over a window of a few seconds). On fixed-camera footage it reduces to the current constant. This changes a glossary term, so it needs a decision.
+- **2026-12-09, rolling Body scale: built, off by default.** `body_scale_window_s > 0` makes each frame's Body scale the median upright torso length within that window (fallback: the clip value when the window has < `body_scale_min_frames` upright torsos). Each pose record stores its `scale_px`, and features use it. The pose cache key now includes the Body-scale settings.
+  - On `boxing_clip1` (cached RTMPose-m output, strict P/R green / red):
+
+    | window | unreliable frames S / O | green | red |
+    |---|---|---|---|
+    | 0 (one per clip, default) | 481 / 845 | 0.60 / 0.35 | 0.29 / 0.10 |
+    | 2 s | 10 / 11 | 0.41 / 0.35 | 0.15 / 0.10 |
+    | 4 s | 26 / 49 | 0.45 / 0.35 | 0.14 / 0.10 |
+    | 8 s | 60 / 94 | 0.45 / 0.35 | 0.17 / 0.10 |
+
+    Tuned on one boxer, held out on the other, 4 s is no better than 0 (green held out 0.44 / 0.42 vs 0.46 / 0.46; red held out 0.12 / 0.10 vs 0.20 / 0.16).
+  - **Why it doesn't help:** the frames it newly lets through add no labelled Punches (green 9 → 9 matched, red 2 → 3). 11 of the 12 new unmatched detections, checked by eye, are guard positions, not punches. The "unreliable" rule was mostly filtering noisy poses, not just camera drift. With the scale corrected, ordinary arm movements cross the 0.8 reach threshold more often, and retuning doesn't recover it.
+  - **Kept as an option** because the drift is real. Reconsider it together with a detector that doesn't depend on 2D reach, such as the toward-the-opponent idea.

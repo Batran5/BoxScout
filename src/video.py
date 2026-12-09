@@ -76,3 +76,19 @@ def video_writer(path: Path, fps: float, size: tuple[int, int]):
         yield writer
     finally:
         writer.release()
+
+
+def cut_clip(src: Path, dst: Path, start: int, end: int, fps: float):
+    """Copy frames start..end (inclusive) of src into a new .mp4 at dst."""
+    cap = _open(Path(src))
+    try:
+        size = (int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
+        cap.set(cv2.CAP_PROP_POS_FRAMES, start)
+        with video_writer(dst, fps, size) as w:
+            for _ in range(start, end + 1):
+                ok, frame = cap.read()
+                if not ok:
+                    break
+                w.write(frame)
+    finally:
+        cap.release()

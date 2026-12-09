@@ -1,12 +1,13 @@
 """Per-frame features from poses, and the two Habits.
 
-Everything is in Body scales (one torso length per boxer per clip), so thresholds don't depend on
-how far the boxer stands from the camera. Masked keypoints give NaN / None; nothing is filled in.
+Everything is in Body scales (the frame's `scale_px` from the pose stage: one torso length per boxer
+per clip, or a rolling one when cfg.body_scale_window_s > 0), so thresholds don't depend on how far
+the boxer is from the camera. Masked keypoints give NaN / None; nothing is filled in.
 
 Per boxer, per hand, per frame:
   ext        shoulder-to-wrist distance (arm extension)
   elbow_deg  elbow angle, 180 = straight arm
-  guard_down wrist below the shoulder line (+ cfg.guard_margin); None when it can't be told
+  guard_down wrist more than cfg.guard_below_nose Body scales below the nose; None when it can't be told
   guard_h    wrist height above the nose (positive = above), for the continuous guard measure
   above_hips wrist height above the hip centre (positive = above); a Punch can't end far below them
 Per boxer, per frame: facing (+1 opponent is to the right in the image, -1 left), from box centres,
@@ -36,22 +37,7 @@ def elbow_angle(s, e, w) -> float:
     return float(np.degrees(np.arccos(np.clip(np.dot(a, b) / (na * nb), -1, 1))))
 
 
-def shoulder_line_y(k: np.ndarray, x: float) -> float:
-    """Height of the line through both shoulders at image x (one shoulder: its own height)."""
-    ls, rs = k[IDX["left_shoulder"]], k[IDX["right_shoulder"]]
-    if _ok(ls) and _ok(rs):
-        if abs(rs[0] - ls[0]) < 1e-6:
-            return float((ls[1] + rs[1]) / 2)
-        t = (x - ls[0]) / (rs[0] - ls[0])
-        t = min(max(t, 0.0), 1.0)  # don't extrapolate the line past the shoulders
-        return float(ls[1] + t * (rs[1] - ls[1]))
-    for s in (ls, rs):
-        if _ok(s):
-            return float(s[1])
-    return float("nan")
-
-
-def arm_features(k: np.ndarray, side: str, scale: float, guard_margin: float) -> dict:
+def arm_features(k: np.ndarray, side: str, scale: float, guard_below_nose: float) -> dict:
     s, e, w = (k[IDX[f"{side}_{j}"]] for j in ("shoulder", "elbow", "wrist"))
     out = {"ext": None, "elbow_deg": None, "guard_down": None, "guard_h": None}
     if _ok(s) and _ok(w):
@@ -59,13 +45,12 @@ def arm_features(k: np.ndarray, side: str, scale: float, guard_margin: float) ->
     if _ok(s) and _ok(e) and _ok(w):
         a = elbow_angle(s, e, w)
         out["elbow_deg"] = None if math.isnan(a) else round(a, 1)
-    if _ok(w):
-        line = shoulder_line_y(k, float(w[0]))
-        if not math.isnan(line):
-            out["guard_down"] = bool(w[1] > line + guard_margin * scale)  # image y grows downwards
-        nose = k[IDX["nose"]]
-        if _ok(nose):
-            out["guard_h"] = round(float((nose[1] - w[1]) / scale), 4)
+    nose = k[IDX["nose"]]
+    if _ok(w) and _ok(nose):
+        out["guard_h"] = round(float((nose[1] - w[1]) / scale), 4)  # image y grows downwards
+        # the wrist keypoint sits at the base of the glove, so a glove held up at the chin still puts
+        # the wrist well below the shoulders: measure the drop from the nose, with room for the glove
+        out["guard_down"] = bool(out["guard_h"] < -guard_below_nose)
     return out
 
 
@@ -93,8 +78,9 @@ def build_features(pose_records: list[dict], boxer_frames: list[dict], scales: d
         row = {"frame": rec["frame"], "uncertain": rec["uncertain"], "distance": None}
         kp = {i: kpts_from_record(rec.get(i)) for i in IDENTS}
         centres = {i: None if b.get(i) is None else (b[i][0] + b[i][2]) / 2 for i in IDENTS}
+        fs = {i: (rec.get(i) or {}).get("scale_px") or scales.get(i) for i in IDENTS}  # this frame's Body scale
         for ident, other in (("subject", "opponent"), ("opponent", "subject")):
-            k, scale = kp[ident], scales.get(ident)
+            k, scale = kp[ident], fs[ident]
             if k is None or not scale:
                 row[ident] = None
                 continue
@@ -104,20 +90,20 @@ def build_features(pose_records: list[dict], boxer_frames: list[dict], scales: d
             tilt = torso_tilt(k)
             row[ident] = {"reliable": rec[ident]["reliable"], "facing": facing,
                           "tilt_deg": None if tilt is None else round(tilt, 1),
-                          **{h: arm_features(k, h, scale, cfg.guard_margin) for h in HANDS}}
+                          **{h: arm_features(k, h, scale, cfg.guard_below_nose) for h in HANDS}}
             if tilt is None or tilt > cfg.event_max_tilt_deg:
                 for h in HANDS:
-                    row[ident][h]["guard_down"] = None  # the shoulder line means nothing lying down
+                    row[ident][h]["guard_down"] = None  # "below the nose" means nothing lying down
             # where each wrist points, sideways from its shoulder, for the "towards the Opponent" check
             hip = _hip_centre(k)
             for h in HANDS:
                 s, w = k[IDX[f"{h}_shoulder"]], k[IDX[f"{h}_wrist"]]
                 row[ident][h]["dx"] = round(float((w[0] - s[0]) / scale), 4) if _ok(s) and _ok(w) else None
                 row[ident][h]["above_hips"] = round(float((hip[1] - w[1]) / scale), 4) if hip is not None and _ok(w) else None
-        if kp["subject"] is not None and kp["opponent"] is not None and all(scales.get(i) for i in IDENTS):
+        if kp["subject"] is not None and kp["opponent"] is not None and all(fs[i] for i in IDENTS):
             a, c = _hip_centre(kp["subject"]), _hip_centre(kp["opponent"])
             if a is not None and c is not None:
-                row["distance"] = round(float(np.linalg.norm(a - c) / np.mean([scales[i] for i in IDENTS])), 3)
+                row["distance"] = round(float(np.linalg.norm(a - c) / np.mean([fs[i] for i in IDENTS])), 3)
         out.append(row)
     return out
 
@@ -125,7 +111,7 @@ def build_features(pose_records: list[dict], boxer_frames: list[dict], scales: d
 def hand_series(features: list[dict], ident: str, hand: str) -> dict[str, np.ndarray]:
     """One hand's features as arrays over the clip. guard_down is 1.0 / 0.0 / NaN.
     NaN where the pose is missing, identity-uncertain, or unreliable (torso far off Body scale, e.g. the
-    boxer is down or bent double): extension and the shoulder line mean nothing there."""
+    boxer is down or bent double): extension and guard height mean nothing there."""
     n = len(features)
     keys = ("ext", "elbow_deg", "guard_down", "guard_h", "dx", "above_hips")
     s = {k: np.full(n, np.nan) for k in keys}

@@ -29,7 +29,7 @@ The hand on the forward / back side according to the boxer's Stance. Always deri
 _Avoid_: Jab hand, power hand, front/back hand
 
 **Guard down**:
-A hand whose wrist is below the boxer's shoulder line.
+A hand dropped away from the face: its wrist is more than 0.7 Body scales below the nose (the wrist sits at the base of the glove, so a glove held at the chin keeps the wrist well below the shoulders; that is still a guard).
 _Avoid_: Hands low, dropped guard (when used loosely)
 
 **Return drop**:
@@ -55,7 +55,7 @@ A short excerpt around one instance of a flagged Habit, so a coach can check the
 _Avoid_: Highlight, replay
 
 **Body scale**:
-One fixed size for each boxer in each clip (their typical upright torso length), used as the unit for distances and heights.
+One fixed size for each boxer in each clip (their typical upright torso length), used as the unit for distances and heights. For a moving camera it can instead be taken over a rolling window (`body_scale_window_s`), off by default.
 _Avoid_: Torso units per frame, pixels
 
 **Visibility coverage**:

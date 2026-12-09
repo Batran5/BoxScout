@@ -168,6 +168,34 @@ def test_guard_features_from_a_skeleton():
     assert row["left"]["guard_h"] > row["right"]["guard_h"]
 
 
+def test_guard_down_is_measured_from_the_nose_not_the_shoulders():
+    """A glove held up at the chin puts the wrist keypoint (glove base) below the shoulder line: still up."""
+    k = skeleton()
+    k[IDX["left_wrist"]] = [320, 215]   # 15 px below the shoulders, 35 px = 0.5 Body scale below the nose
+    k[IDX["right_wrist"]] = [300, 240]  # 60 px = 0.86 Body scale below the nose: dropped
+    poses, boxers = records([k])
+    row = build_features(poses, boxers, {"subject": SCALE, "opponent": SCALE}, CFG)[0]["subject"]
+    assert row["left"]["guard_down"] is False and row["right"]["guard_down"] is True
+
+
+def test_guard_down_is_unknown_without_the_nose():
+    k = skeleton(GUARD, DROPPED)
+    k[IDX["nose"]] = np.nan
+    poses, boxers = records([k])
+    row = build_features(poses, boxers, {"subject": SCALE, "opponent": SCALE}, CFG)[0]["subject"]
+    assert row["left"]["guard_down"] is None and row["right"]["guard_down"] is None
+
+
+def test_features_use_each_frames_body_scale():
+    """The same arm in a boxer who looks twice as big (camera closer) gives the same extension."""
+    small = skeleton(EXTENDED)
+    big = (small - small[IDX["left_hip"]]) * 2 + small[IDX["left_hip"]]
+    poses, boxers = records([small, big])
+    poses[0]["subject"]["scale_px"], poses[1]["subject"]["scale_px"] = SCALE, 2 * SCALE
+    feats = build_features(poses, boxers, {"subject": SCALE, "opponent": SCALE}, CFG)
+    assert feats[0]["subject"]["left"]["ext"] == pytest.approx(feats[1]["subject"]["left"]["ext"])
+
+
 # --------------------------------------------------------------------------- evaluation
 
 def test_matching_is_one_to_one_and_closest_first():
@@ -229,13 +257,16 @@ def test_cli_events_stage_writes_artifacts_and_reruns_on_stance(tmp_path, capsys
     base = [str(clip), "--outputs", str(out), "--subject", "1", "--opponent", "2"]
     assert run_main(base) == 0
     art = ClipArtifacts(clip, out)
-    assert art.exists("05_features.jsonl", "06_events.json", "06_events.mp4")
+    assert art.exists("05_features.jsonl", "06_events.json", "06_events.mp4", "07_stats.json")
+    stats = art.read_json("07_stats.json")
+    assert stats["flags"] == [] and stats["boxers"]["subject"]["habits"]["return_drop"]["left"]["status"] in ("insufficient_visibility", "insufficient_evidence")
     ev = art.read_json("06_events.json")
     assert ev["boxers"]["subject"]["punches"] == []  # stick figures never punch
     assert any(w.startswith("no_stance") for w in ev["warnings"])
     capsys.readouterr()
     run_main(base)
-    assert "[events] cached" in capsys.readouterr().out
+    out_text = capsys.readouterr().out
+    assert "[events] cached" in out_text and "[report] cached" in out_text
     run_main(base + ["--stance", "southpaw"])
     assert "[events] cached" not in capsys.readouterr().out
     assert art.read_json("06_events.json")["stance"] == "southpaw"

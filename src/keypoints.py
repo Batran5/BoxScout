@@ -54,7 +54,7 @@ def is_upright(k: np.ndarray, max_tilt_deg: float) -> bool:
 
 
 def body_scale(poses: list[np.ndarray | None], max_tilt_deg: float, min_frames: int) -> tuple[float | None, dict]:
-    """One median upright torso length (px) for a boxer over the clip.
+    """One median upright torso length (px) for a boxer over the clip (the fallback for rolling_body_scale).
 
     Falls back to all frames with a torso if fewer than min_frames are upright (reported in info).
     """
@@ -66,6 +66,26 @@ def body_scale(poses: list[np.ndarray | None], max_tilt_deg: float, min_frames: 
     if not upright:
         return None, info
     return float(np.median(upright)), info
+
+
+def rolling_body_scale(poses: list[np.ndarray | None], max_tilt_deg: float, half_window: int, min_frames: int,
+                       fallback: float | None) -> np.ndarray:
+    """Per-frame Body scale (px): median upright torso length within +-half_window frames.
+
+    A handheld camera changes how big the boxer looks, so one value per clip drifts (0.8-1.8x seen).
+    Frames whose window has fewer than min_frames upright torsos use `fallback` (the clip-wide value).
+    half_window <= 0 gives the clip-wide value everywhere (fixed camera)."""
+    n = len(poses)
+    out = np.full(n, np.nan if fallback is None else fallback, float)
+    if half_window <= 0:
+        return out
+    up = np.array([torso_length(k) if k is not None and is_upright(k, max_tilt_deg) else np.nan for k in poses], float)
+    for f in range(n):
+        w = up[max(0, f - half_window):f + half_window + 1]
+        w = w[~np.isnan(w)]
+        if len(w) >= min_frames:
+            out[f] = float(np.median(w))
+    return out
 
 
 def arm_visible(k: np.ndarray, side: str) -> bool:

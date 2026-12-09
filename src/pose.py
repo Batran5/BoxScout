@@ -56,12 +56,18 @@ def analyse(raw: dict[str, list], boxer_frames: list[dict], rounds: list[dict], 
     pooled = sorted({f for fr in per_round for f in fr})
     summary = {"model": cfg.pose_model, "kpt_thr": cfg.pose_kpt_thr, "body_scale": {}, "coverage": {},
                "unreliable_frames": {}, "warnings": []}
-    scales = {}
+    scales, frame_scales = {}, {}
+    half = round(cfg.body_scale_window_s * fps / 2)
     for ident in IDENTS:
         poses = [p[0] if p is not None else None for p in raw[ident]]
         scale, info = kp.body_scale(poses, cfg.upright_max_tilt_deg, cfg.body_scale_min_frames)
         scales[ident] = scale
-        summary["body_scale"][ident] = {"px": None if scale is None else round(scale, 1), **info}
+        frame_scales[ident] = kp.rolling_body_scale(poses, cfg.upright_max_tilt_deg, half, cfg.body_scale_min_frames, scale)
+        rel = frame_scales[ident] / scale if scale else np.array([np.nan])
+        summary["body_scale"][ident] = {"px": None if scale is None else round(scale, 1), **info,
+                                        "window_s": cfg.body_scale_window_s,
+                                        "rolling_vs_clip": None if np.all(np.isnan(rel)) else
+                                        [round(float(np.nanmin(rel)), 2), round(float(np.nanmax(rel)), 2)]}
         if scale is None:
             summary["warnings"].append(f"no_body_scale_{ident}")
         elif info["fallback"]:
@@ -82,13 +88,15 @@ def analyse(raw: dict[str, list], boxer_frames: list[dict], rounds: list[dict], 
                 continue
             k, s = p
             torso = kp.torso_length(k)
-            scale = scales[ident]
+            scale = frame_scales[ident][f]
+            scale = None if np.isnan(scale) else float(scale)
             reliable = torso is not None and scale is not None and abs(torso / scale - 1) <= cfg.torso_tolerance
             unreliable[ident] += not reliable
             rec[ident] = {
                 "kpts": [None if np.isnan(pt).any() else [round(float(pt[0]), 1), round(float(pt[1]), 1)] for pt in k],
                 "scores": [round(float(v), 3) for v in s],
                 "torso_px": None if torso is None else round(torso, 1),
+                "scale_px": None if scale is None else round(scale, 1),
                 "reliable": bool(reliable),
             }
         records.append(rec)

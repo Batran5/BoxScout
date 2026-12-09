@@ -39,6 +39,10 @@ class Config:
     pose_kpt_thr: float = 0.3  # keypoints below this confidence are masked (NaN), never filled in
     upright_max_tilt_deg: float = 30.0  # torso within this of vertical counts as upright for Body scale
     body_scale_min_frames: int = 20  # fewer upright frames than this -> Body scale from all frames + warning
+    body_scale_window_s: float = 0.0  # > 0: rolling Body scale, median upright torso within this window (for a
+                                      # moving camera: 0.8-1.8x drift seen on boxing_clip1). Off by default: at 4 s
+                                      # it cut unreliable frames 1326 -> 75 but found no more labelled Punches and
+                                      # added false ones (strict P green 0.60 -> 0.45, red 0.29 -> 0.14)
     torso_tolerance: float = 0.35  # frame unreliable when its torso length is off Body scale by more than this
 
     # Punch detection (src/events.py). Extension = shoulder-to-wrist distance in Body scales.
@@ -56,10 +60,21 @@ class Config:
     event_max_tilt_deg: float = 50.0  # torso further than this from vertical (e.g. on the floor): no Punch, no Guard down
 
     # Habits (src/features.py).
-    guard_margin: float = 0.0  # wrist this many Body scales below the shoulder line counts as Guard down
+    guard_below_nose: float = 0.7  # Guard down: wrist more than this many Body scales below the nose.
+    # Fitted on hand-judged glove up/down crops (green, boxing_clip1), held-out balanced accuracy 0.80 on red;
+    # the old rule (wrist below the shoulder line) scored 0.55: the wrist sits at the base of a raised glove
     habit_min_down_s: float = 0.1  # Guard down must last this long to count
     return_window_s: float = 0.5  # Return drop: look this long after the Punch comes back
     habit_min_observed: float = 0.5  # a habit window needs this share of frames with the wrist visible
+
+    # Report (src/stats.py, src/report.py). Flags need all of these on the pooled rounds (ADR 0001).
+    flag_min_n: int = 30  # Punches with a known yes/no, per hand per Habit
+    flag_min_lower: float = 0.5  # Wilson 95% lower bound of the yes rate
+    flag_min_coverage: float = 0.6  # pooled Visibility coverage (over all frames) of each hand the Habit uses
+    stats_block_s: float = 1.0  # block length of the bootstrap for means (frames are correlated)
+    stats_n_boot: int = 1000
+    evidence_pad_s: float = 1.5  # Evidence clip: this long before the Punch starts and after it ends
+    evidence_max: int = 10  # Evidence clips per Flag, spread across the clip
 
     def to_dict(self) -> dict:
         return asdict(self)

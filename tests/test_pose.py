@@ -99,6 +99,38 @@ def test_frame_with_odd_torso_is_marked_unreliable():
     assert np.allclose(kpts_from_record(records[0]["subject"]), stick_figure(BOX), atol=0.1)
 
 
+def _zoom_raw(n=120, big_from=60):
+    """A handheld camera moves in: the boxer looks 2.5x bigger from frame `big_from` on (torso 70 -> 175 px)."""
+    boxes = [[100, 100, 160, 300] if f < big_from else [100, 100, 250, 600] for f in range(n)]
+    bf = [{"subject": b, "opponent": [400, 100, 460, 300], "uncertain": False} for b in boxes]
+    raw = {i: [(stick_figure(b[i]), np.full(17, 0.9)) for b in bf] for i in ("subject", "opponent")}
+    return raw, bf
+
+
+def test_rolling_body_scale_follows_the_camera():
+    raw, bf = _zoom_raw()
+    records, summary = analyse(raw, bf, [{"round": 1, "start_s": 0, "end_s": 4.0}], 30.0,
+                               Config(body_scale_min_frames=3, body_scale_window_s=1.0))
+    assert records[10]["subject"]["scale_px"] == 70.0 and records[110]["subject"]["scale_px"] == 175.0
+    assert summary["unreliable_frames"]["subject"] <= 16  # only around the zoom, within half a window
+    assert summary["body_scale"]["subject"]["rolling_vs_clip"][1] > 1.2
+
+
+def test_one_body_scale_per_clip_marks_a_zoomed_clip_unreliable():
+    raw, bf = _zoom_raw()
+    records, summary = analyse(raw, bf, [{"round": 1, "start_s": 0, "end_s": 4.0}], 30.0,
+                               Config(body_scale_min_frames=3, body_scale_window_s=0.0))
+    assert records[10]["subject"]["scale_px"] == records[110]["subject"]["scale_px"]
+    assert summary["unreliable_frames"]["subject"] == 120
+
+
+def test_rolling_body_scale_falls_back_to_the_clip_value_with_too_few_upright_frames():
+    k = stick_figure(BOX)
+    poses = [k] * 10 + [None] * 50 + [k] * 10
+    s = kp.rolling_body_scale(poses, 30, half_window=5, min_frames=3, fallback=99.0)
+    assert s[0] == 70.0 and s[35] == 99.0 and s[69] == 70.0
+
+
 def test_coverage_is_reported_per_round_and_pooled():
     cfg = Config(body_scale_min_frames=3)
     bf = boxer_frames(40)
