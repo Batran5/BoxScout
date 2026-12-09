@@ -11,6 +11,15 @@ A Punch (by one hand) is an extension peak that:
     the floor, or reaching for the legs, does not)
 Frames with no pose or identity-uncertain frames break a Punch: no event is guessed across them.
 Hooks and uppercuts mostly fail the straight-elbow test: expected under-count in v0.
+
+That is the "extension" rule (cfg.punch_rule). The "approach" rule (detect_punches_approach) asks the
+same question of the glove's distance to the Opponent instead of the arm's length: the glove closes on
+their head or torso by at least punch_min_approach Body scales, fast enough, ending within
+punch_max_target_d of it, and moves off again. A 2D arm pointed at a moving camera looks short, and a
+parry straightens the arm without nearing the Opponent; Approach is meant to be robust to both.
+The "extension_approach" rule keeps the extension rule's Punches and drops those whose glove does not
+close on the Opponent (Approach below punch_filter_min_approach, or ending further than
+punch_filter_max_target_d). Without the Opponent's pose Approach is unknown and the Punch is kept.
 """
 
 import numpy as np
@@ -72,16 +81,97 @@ def detect_punches(s: dict[str, np.ndarray], fps: float, cfg) -> list[dict]:
         cands.append({"start": int(start), "peak": int(p), "end": int(end), "reach": round(float(E[p]), 3),
                       "rise": round(float(rise), 3), "speed": round(float(speed), 2),
                       "elbow_deg": round(float(np.nanmax(el)), 1)})
-    # one Punch per extension: overlapping or too-close candidates keep the bigger rise
+    return _one_per_movement(cands, "rise", fps, cfg)
+
+
+def _one_per_movement(cands: list[dict], size: str, fps: float, cfg) -> list[dict]:
+    """Overlapping or too-close candidates are one movement: keep the one with the bigger `size`."""
     kept: list[dict] = []
     refr = cfg.punch_refractory_s * fps
     for c in cands:
         if kept and (c["start"] < kept[-1]["end"] or c["peak"] - kept[-1]["peak"] < refr):
-            if c["rise"] > kept[-1]["rise"]:
+            if c[size] > kept[-1][size]:
                 kept[-1] = c
             continue
         kept.append(c)
     return kept
+
+
+def detect_punches_approach(s: dict[str, np.ndarray], fps: float, cfg) -> list[dict]:
+    """One hand's series -> Punches by Approach [{start, peak, end, approach, target_d, speed, elbow_deg, reach}].
+    The peak is the frame the glove is nearest the Opponent; gaps (no pose of either boxer) break a Punch."""
+    D, E, elbow, tilt = s["target_d"], s["ext"], s["elbow_deg"], s["tilt"]
+    n = len(D)
+    max_out, max_ret = max(1, round(cfg.punch_max_out_s * fps)), max(1, round(cfg.punch_max_return_s * fps))
+    cands = []
+    for p in range(1, n - 1):
+        if np.isnan(D[p]) or np.isnan(D[p - 1]) or np.isnan(D[p + 1]):
+            continue
+        if not (D[p] < D[p - 1] and D[p] <= D[p + 1]) or D[p] > cfg.punch_max_target_d:  # first frame of a plateau
+            continue
+        if np.isnan(tilt[p]) or tilt[p] > cfg.event_max_tilt_deg:
+            continue
+        if not np.isnan(s["above_hips"][p]) and s["above_hips"][p] < cfg.punch_min_above_hips:
+            continue
+        # closing phase: walk back while the glove was further away (small noise tolerated)
+        t = p
+        while t - 1 >= max(p - max_out, 0) and not np.isnan(D[t - 1]) and D[t - 1] >= D[t] - 0.02:
+            t -= 1
+        start = p - int(np.nanargmax(D[t:p + 1][::-1]))  # the last frame at the furthest point
+        approach = D[start] - D[p]
+        if start == p or approach < cfg.punch_min_approach:
+            continue
+        speed = np.nanmax([-_speed(D, u, fps) for u in range(start, p)] + [float("nan")])
+        if np.isnan(speed) or speed < cfg.punch_min_approach_speed:
+            continue
+        el = elbow[max(p - 1, 0):p + 2]
+        el_max = float("nan") if np.all(np.isnan(el)) else float(np.nanmax(el))
+        if cfg.punch_approach_min_elbow_deg > 0 and (np.isnan(el_max) or el_max < cfg.punch_approach_min_elbow_deg):
+            continue
+        end = None
+        for u in range(p + 1, min(p + max_ret, n - 1) + 1):
+            if np.isnan(D[u]):
+                break
+            if D[u] >= D[p] + cfg.punch_return_frac * approach:
+                end = u
+                break
+        if end is None:
+            continue
+        cands.append({"start": int(start), "peak": int(p), "end": int(end),
+                      "approach": round(float(approach), 3), "target_d": round(float(D[p]), 3),
+                      "speed": round(float(speed), 2),
+                      "elbow_deg": None if np.isnan(el_max) else round(el_max, 1),
+                      "reach": None if np.isnan(E[p]) else round(float(E[p]), 3)})
+    return _one_per_movement(cands, "approach", fps, cfg)
+
+
+def filter_by_approach(punches: list[dict], s: dict[str, np.ndarray], cfg) -> list[dict]:
+    """Attach Approach (furthest glove-target distance from start to peak, minus the nearest within
+    2 frames of the peak) and target_d to extension Punches; drop those that don't close on the Opponent."""
+    D = s["target_d"]
+    kept = []
+    for p in punches:
+        out, near = D[p["start"]:p["peak"] + 1], D[max(p["peak"] - 2, 0):p["peak"] + 3]
+        if np.all(np.isnan(out)) or np.all(np.isnan(near)):
+            kept.append({**p, "approach": None, "target_d": None})  # unknown: no evidence against it
+            continue
+        d = float(np.nanmin(near))
+        approach = float(np.nanmax(out)) - d
+        if approach < cfg.punch_filter_min_approach or d > cfg.punch_filter_max_target_d:
+            continue
+        kept.append({**p, "approach": round(approach, 3), "target_d": round(d, 3)})
+    return kept
+
+
+def punches_for(s: dict[str, np.ndarray], fps: float, cfg) -> list[dict]:
+    """The configured Punch rule for one hand's series."""
+    if cfg.punch_rule == "approach":
+        return detect_punches_approach(s, fps, cfg)
+    if cfg.punch_rule == "extension":
+        return detect_punches(s, fps, cfg)
+    if cfg.punch_rule == "extension_approach":
+        return filter_by_approach(detect_punches(s, fps, cfg), s, cfg)
+    raise ValueError(f"unknown punch_rule {cfg.punch_rule!r} (extension, approach or extension_approach)")
 
 
 def lead_hand(stance: str | None) -> str | None:
@@ -104,7 +194,7 @@ def find_events(features: list[dict], fps: float, cfg, stance: str | None, round
         punches = []
         for hand in HANDS:
             other = "right" if hand == "left" else "left"
-            for p in detect_punches(series[hand], fps, cfg):
+            for p in punches_for(series[hand], fps, cfg):
                 t = p["peak"] / fps
                 d = features[p["peak"]].get("distance")
                 punches.append({

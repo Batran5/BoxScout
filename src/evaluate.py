@@ -24,7 +24,7 @@ import json
 from pathlib import Path
 
 from src.config import Config
-from src.events import detect_punches
+from src.events import punches_for
 from src.features import HANDS, hand_series
 from src.label import load_labels_any
 
@@ -35,6 +35,16 @@ GRID = {
     "punch_min_elbow_deg": (130.0, 140.0, 150.0, 160.0),
     "punch_min_peak_ext": (0.6, 0.7, 0.8, 0.9),
 }
+APPROACH_GRID = {  # fixed before tuning (docs/plan-v0.md, 2026-12-09 grilling)
+    "punch_min_approach": (0.2, 0.3, 0.4, 0.5),
+    "punch_max_target_d": (0.6, 0.8, 1.0, 1.5, 99.0),
+    "punch_min_approach_speed": (1.5, 2.5, 4.0),
+    "punch_approach_min_elbow_deg": (0.0, 130.0, 150.0),
+}
+FILTER_GRID = {**GRID,  # (0, 99) is no filter, so the plain extension rule is in the grid
+               "punch_filter_min_approach": (0.0, 0.1, 0.2, 0.3),
+               "punch_filter_max_target_d": (0.8, 1.0, 1.5, 99.0)}
+GRIDS = {"extension": GRID, "approach": APPROACH_GRID, "extension_approach": FILTER_GRID}
 
 
 @dataclasses.dataclass
@@ -91,7 +101,7 @@ def score(seqs: list[Sequence], cfg: Config, tol_s: float = TOL_S) -> dict[str, 
     """Per boxer: counts and precision/recall (loose and strict)."""
     acc: dict[str, dict] = {}
     for s in seqs:
-        dets = sorted((p["peak"], h) for h in HANDS for p in detect_punches(s.series[h], s.fps, cfg))
+        dets = sorted((p["peak"], h) for h in HANDS for p in punches_for(s.series[h], s.fps, cfg))
         pairs = match(dets, s.labels, tol_s * s.fps)
         a = acc.setdefault(s.boxer, {"detections": 0, "labels": 0, "matched": 0, "hand_ok": 0, "excluded": 0,
                                      "clips": []})
@@ -113,13 +123,15 @@ def f1(p, r) -> float:
 
 
 def tune(seqs: list[Sequence], boxer: str, base: Config, tol_s: float = TOL_S) -> tuple[dict, dict]:
-    """Grid-search GRID on one boxer's sequences (strict F1). Returns (best params, scores for everyone)."""
+    """Grid-search the grid of base.punch_rule on one boxer's sequences (strict F1).
+    Returns (best params, scores for everyone)."""
+    grid = GRIDS[base.punch_rule]
     mine = [s for s in seqs if s.boxer == boxer]
     if not mine:
         raise ValueError(f"no labelled sequences for boxer {boxer!r}")
     best, best_f = {}, -1.0
-    for values in itertools.product(*GRID.values()):
-        params = dict(zip(GRID, values))
+    for values in itertools.product(*grid.values()):
+        params = dict(zip(grid, values))
         r = score(mine, dataclasses.replace(base, **params), tol_s)[boxer]
         f = f1(r["strict_precision"], r["strict_recall"])
         if f > best_f:
@@ -143,19 +155,21 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--labels", type=Path, default=Path("data/labels"))
     ap.add_argument("--tol", type=float, default=TOL_S, help="seconds between a label and a detected peak")
     ap.add_argument("--tune", metavar="BOXER", help="grid-search thresholds on this boxer; report the rest")
+    ap.add_argument("--rule", choices=sorted(GRIDS), help="Punch rule to score (default: config.py's punch_rule)")
     args = ap.parse_args(argv)
+    cfg = Config() if args.rule is None else dataclasses.replace(Config(), punch_rule=args.rule)
     try:
         seqs = load_sequences(args.clips, args.outputs, args.labels)
         if args.tune:
-            best, scores = tune(seqs, args.tune, Config(), args.tol)
-            print(f"best thresholds for {args.tune} (strict F1): {best}")
+            best, scores = tune(seqs, args.tune, cfg, args.tol)
+            print(f"best {cfg.punch_rule} thresholds for {args.tune} (strict F1): {best}")
             _print(scores, args.tune)
             held = [a for b, a in scores.items() if b != args.tune]
             if not held:
                 print("warning: no other boxer to report on; the done-test needs a held-out boxer")
             print("config.py is unchanged: copy the values above into it if you accept them")
         else:
-            _print(score(seqs, Config(), args.tol))
+            _print(score(seqs, cfg, args.tol))
     except ValueError as e:
         print(f"error: {e}")
         return 2

@@ -24,6 +24,10 @@ _Avoid_: Guard side, footing
 A thrown attempt: one arm extends towards the Opponent and comes back, whether or not it lands.
 _Avoid_: Strike, hit, shot (these suggest it connected)
 
+**Approach**:
+How much closer a glove gets to the Opponent (their head or torso, whichever it ends nearer) during a Punch, measured in Body scales.
+_Avoid_: Closing distance (clashes with Distance), reach
+
 **Lead hand / Rear hand**:
 The hand on the forward / back side according to the boxer's Stance. Always derived from left/right plus Stance.
 _Avoid_: Jab hand, power hand, front/back hand

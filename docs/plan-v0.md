@@ -252,3 +252,24 @@ Artifacts go in `outputs/<clip_stem>/`: `00_meta.json`, `01_detections.json`, `0
     Tuned on one boxer, held out on the other, 4 s is no better than 0 (green held out 0.44 / 0.42 vs 0.46 / 0.46; red held out 0.12 / 0.10 vs 0.20 / 0.16).
   - **Why it doesn't help:** the frames it newly lets through add no labelled Punches (green 9 → 9 matched, red 2 → 3). 11 of the 12 new unmatched detections, checked by eye, are guard positions, not punches. The "unreliable" rule was mostly filtering noisy poses, not just camera drift. With the scale corrected, ordinary arm movements cross the 0.8 reach threshold more often, and retuning doesn't recover it.
   - **Kept as an option** because the drift is real. Reconsider it together with a detector that doesn't depend on 2D reach, such as the toward-the-opponent idea.
+- **2026-12-09, approach Punch rule: built, not adopted (`punch_rule = "extension"` stays).** Design from the grilling the same day. A Punch is the glove closing on the Opponent's nose or torso centre (whichever it ends nearer): Approach ≥ `punch_min_approach`, ending within `punch_max_target_d`, closing at ≥ `punch_min_approach_speed`, then moving off by half the Approach within 0.6 s. Optional elbow check. No Opponent pose means no Punch. The tilt, hips and refractory checks are shared with the extension rule; the facing check is dropped. Feature: `target_d` per hand in `05_features.jsonl`. Run it with `python -m src.evaluate <clip> --rule approach [--tune BOXER]`.
+  - Strict P/R on `boxing_clip1`, each rule tuned on one boxer and scored on the other (grids fixed in advance; approach grid 180 combos):
+
+    | held out | extension | approach | matched labels |
+    |---|---|---|---|
+    | red (tuned on green) | 0.20 / 0.16, F1 0.18 | 0.33 / 0.10, F1 0.15 | 3 → 2 |
+    | green (tuned on red) | 0.46 / 0.46, F1 0.46 | 0.82 / 0.35, F1 0.49 | 12 → 9 |
+
+  - **Adoption test (agreed before tuning): held-out F1 up in both directions and ≥ 2 more matched labels each way. It fails on both counts.** The approach rule is much more precise (green held out 0.46 → 0.82: it rejects the guard shuffles and parries that fool the extension rule) but finds fewer Punches. Approach defaults are the green-tuned values: 0.2 / 0.8 / 4.0 / no elbow check.
+  - Both tunings picked the smallest Approach (0.2) and no elbow check, and red's pick was the tightest target limit (0.6). So the rule is losing Punches that end further from the target than it allows, probably because the Opponent's torso centre and nose are poor targets when the camera sees the Opponent edge-on or partly hidden behind the Subject.
+  - Possible next steps, not started: use Approach as a filter on extension candidates (keep reach-based recall, add approach-based precision), or wait for footage that meets the Capture protocol. With 45 usable labels on one clip, differences of 2–3 matched Punches are within noise.
+- **2026-12-09, extension filtered by Approach: built, not adopted.** `punch_rule = "extension_approach"` keeps the extension rule's Punches whose glove closes on the Opponent: Approach from start to peak ≥ `punch_filter_min_approach` and glove-target distance near the peak ≤ `punch_filter_max_target_d`. Without the Opponent's pose, Approach is unknown and the Punch is kept. Tuned jointly with the extension thresholds (1,280 combos; "no filter" is in the grid).
+
+  | held out | extension | extension + filter | matched labels |
+  |---|---|---|---|
+  | red (tuned on green) | 0.20 / 0.16, F1 0.18 | 0.30 / 0.16, F1 0.24 | 3 → 3 |
+  | green (tuned on red) | 0.46 / 0.46, F1 0.46 | 0.65 / 0.42, F1 0.51 | 12 → 11 |
+
+  - **Fails the same adoption test.** Held-out F1 rises both ways, but matched labels don't rise by 2. Both tunings chose no Approach check, only a distance limit (1.5 on green, 0.8 on red). What helps is "the glove ends near the Opponent", not "the glove moved toward them". Defaults: 0.0 / 1.5.
+  - **The test doesn't suit a filter.** A filter can only remove detections, so it can't add matched labels (the small changes here come from retuning the extension thresholds alongside it). The test was written for a replacement detector. A fair test for a filter is whether precision rises with recall unchanged, and here it does: strict precision +0.10 (red) and +0.19 (green), recall −0.00 / −0.04. Decided 2026-12-09: keep the test as agreed and leave the filter off.
+  - Recall stays the limit (red 0.16 at best). More labelled footage, ideally meeting the Capture protocol, is the way to move it.

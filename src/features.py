@@ -10,6 +10,7 @@ Per boxer, per hand, per frame:
   guard_down wrist more than cfg.guard_below_nose Body scales below the nose; None when it can't be told
   guard_h    wrist height above the nose (positive = above), for the continuous guard measure
   above_hips wrist height above the hip centre (positive = above); a Punch can't end far below them
+  target_d   wrist distance to the Opponent's nose or torso centre, whichever is nearer (for Approach)
 Per boxer, per frame: facing (+1 opponent is to the right in the image, -1 left), from box centres,
 and tilt_deg, the torso's angle from vertical (Guard down is left unset past cfg.event_max_tilt_deg).
 Per frame: distance between hip centres, divided by the mean of the two Body scales.
@@ -69,6 +70,17 @@ def _hip_centre(k: np.ndarray):
     return None
 
 
+def _targets(k) -> list[np.ndarray]:
+    """The Opponent's head (nose) and torso centre (shoulder centre to hip centre midpoint), where visible."""
+    if k is None:
+        return []
+    out = [k[IDX["nose"]]] if _ok(k[IDX["nose"]]) else []
+    ls, rs, hip = k[IDX["left_shoulder"]], k[IDX["right_shoulder"]], _hip_centre(k)
+    if _ok(ls) and _ok(rs) and hip is not None:
+        out.append(((ls + rs) / 2 + hip) / 2)
+    return out
+
+
 def build_features(pose_records: list[dict], boxer_frames: list[dict], scales: dict, cfg) -> list[dict]:
     """04_poses.jsonl records + 03_boxers frames -> 05_features.jsonl records."""
     from src.pose import kpts_from_record
@@ -96,10 +108,13 @@ def build_features(pose_records: list[dict], boxer_frames: list[dict], scales: d
                     row[ident][h]["guard_down"] = None  # "below the nose" means nothing lying down
             # where each wrist points, sideways from its shoulder, for the "towards the Opponent" check
             hip = _hip_centre(k)
+            targets = _targets(kp[other])
             for h in HANDS:
                 s, w = k[IDX[f"{h}_shoulder"]], k[IDX[f"{h}_wrist"]]
                 row[ident][h]["dx"] = round(float((w[0] - s[0]) / scale), 4) if _ok(s) and _ok(w) else None
                 row[ident][h]["above_hips"] = round(float((hip[1] - w[1]) / scale), 4) if hip is not None and _ok(w) else None
+                row[ident][h]["target_d"] = (round(float(min(np.linalg.norm(w - t) for t in targets) / scale), 4)
+                                             if targets and _ok(w) else None)
         if kp["subject"] is not None and kp["opponent"] is not None and all(fs[i] for i in IDENTS):
             a, c = _hip_centre(kp["subject"]), _hip_centre(kp["opponent"])
             if a is not None and c is not None:
@@ -113,7 +128,7 @@ def hand_series(features: list[dict], ident: str, hand: str) -> dict[str, np.nda
     NaN where the pose is missing, identity-uncertain, or unreliable (torso far off Body scale, e.g. the
     boxer is down or bent double): extension and guard height mean nothing there."""
     n = len(features)
-    keys = ("ext", "elbow_deg", "guard_down", "guard_h", "dx", "above_hips")
+    keys = ("ext", "elbow_deg", "guard_down", "guard_h", "dx", "above_hips", "target_d")
     s = {k: np.full(n, np.nan) for k in keys}
     s["facing"] = np.full(n, np.nan)
     s["tilt"] = np.full(n, np.nan)

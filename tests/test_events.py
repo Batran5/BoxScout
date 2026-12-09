@@ -1,5 +1,6 @@
 """Punch detection and Habits on scripted side-on skeletons with known answers, plus the evaluator."""
 
+import dataclasses
 import json
 import math
 
@@ -74,8 +75,8 @@ def records(subject_frames, uncertain=(), opponent=None):
     return poses, boxers
 
 
-def events_for(frames, fps=60, uncertain=(), stance="orthodox", cfg=CFG):
-    poses, boxers = records(frames, uncertain)
+def events_for(frames, fps=60, uncertain=(), stance="orthodox", cfg=CFG, opponent=None):
+    poses, boxers = records(frames, uncertain, opponent)
     feats = build_features(poses, boxers, {"subject": SCALE, "opponent": SCALE}, cfg)
     rounds = [{"round": 1, "start_s": 0.0, "end_s": len(frames) / fps}]
     return find_events(feats, fps, cfg, stance, rounds)["boxers"]["subject"]["punches"]
@@ -309,3 +310,122 @@ def test_a_body_shot_ending_a_little_below_the_hips_is_a_punch():
     for k in frames:  # hips at y=240: wrist ends ~0.3 Body scales below them, like a jab to the body
         k[IDX["left_hip"], 1] = k[IDX["right_hip"], 1] = 240
     assert len(events_for(frames)) == 1
+
+
+# --------------------------------------------------------------------------- approach rule
+
+APPROACH = dataclasses.replace(CFG, punch_rule="approach")
+NEAR = skeleton(x0=420, direction=-1)  # Opponent at sparring range: nose (415, 180), torso centre (425, 235)
+
+
+def test_approach_rule_finds_a_jab_at_the_opponents_head():
+    ps = events_for(scripted(left=jab_angles), cfg=APPROACH, opponent=NEAR)
+    assert len(ps) == 1
+    p = ps[0]
+    assert p["hand"] == "left" and 36 <= p["peak"] <= 40 and p["start"] == 30  # nearest at 40, by 0.001
+    assert p["target_d"] == pytest.approx(49.2 / SCALE, abs=0.02)  # wrist (370, 200) to nose (415, 180)
+    assert p["approach"] == pytest.approx((98.7 - 49.2) / SCALE, abs=0.03)  # from the guard (317.5, 195.3)
+    assert p["return_drop"] is not None or p["return_drop"] is None  # Habits are still attached
+    assert "opposite_drop" in p
+
+
+def test_approach_rule_counts_a_body_shot():
+    down = (30.0, 0.0)  # straight arm angled down: wrist ends at (360.6, 235), level with the torso centre (64.4 px)
+    cfg = dataclasses.replace(APPROACH, punch_max_target_d=1.0)  # this synthetic body shot ends 0.89 away
+    ps = events_for(scripted(left=lambda f: jab_angles(f, peak=down)), cfg=cfg, opponent=NEAR)
+    assert len(ps) == 1 and ps[0]["target_d"] == pytest.approx(62.5 / SCALE, abs=0.02)  # the arc passes nearer
+
+
+def test_a_straight_arm_raised_past_the_target_is_reach_but_not_approach():
+    """Like a parry upwards: the arm straightens (reach 1.0, elbow 180) but the glove gets no nearer the Opponent."""
+    up = (-60.0, 0.0)
+    frames = scripted(left=lambda f: jab_angles(f, peak=up))
+    assert len(events_for(frames, opponent=NEAR)) == 1  # the extension rule takes it
+    assert events_for(frames, cfg=APPROACH, opponent=NEAR) == []
+
+
+def test_approach_rule_needs_the_glove_to_end_near_the_target():
+    far = skeleton(x0=600, direction=-1)  # wrist ends 3.2 Body scales from the nose
+    assert events_for(scripted(left=jab_angles), cfg=APPROACH, opponent=far) == []
+    loose = dataclasses.replace(APPROACH, punch_max_target_d=99.0)
+    assert len(events_for(scripted(left=jab_angles), cfg=loose, opponent=far)) == 1
+
+
+def test_approach_rule_elbow_check_is_optional():
+    bent = (0.0, 60.0)  # elbow at 120 degrees at the peak, glove still closes on the head
+    frames = scripted(left=lambda f: jab_angles(f, peak=bent))
+    cfg = dataclasses.replace(APPROACH, punch_max_target_d=99.0)  # only the elbow check is under test here
+    assert len(events_for(frames, cfg=dataclasses.replace(cfg, punch_approach_min_elbow_deg=0.0), opponent=NEAR)) == 1
+    assert events_for(frames, cfg=dataclasses.replace(cfg, punch_approach_min_elbow_deg=150.0), opponent=NEAR) == []
+
+
+def test_approach_rule_makes_no_punch_without_the_opponents_pose():
+    hidden = np.full((17, 2), np.nan)
+    assert events_for(scripted(left=jab_angles), cfg=APPROACH, opponent=hidden) == []
+
+
+def test_target_distance_feature():
+    poses, boxers = records([skeleton()], opponent=NEAR)
+    row = build_features(poses, boxers, {"subject": SCALE, "opponent": SCALE}, CFG)[0]["subject"]
+    assert row["left"]["target_d"] == pytest.approx(98.7 / SCALE, abs=0.02)
+    poses, boxers = records([skeleton()], opponent=np.full((17, 2), np.nan))
+    assert build_features(poses, boxers, {"subject": SCALE, "opponent": SCALE}, CFG)[0]["subject"]["left"]["target_d"] is None
+
+
+def test_cli_evaluate_tunes_the_approach_rule(tmp_path, capsys):
+    poses, boxers = records(scripted(left=jab_angles), opponent=NEAR)
+    feats = build_features(poses, boxers, {"subject": SCALE, "opponent": SCALE}, CFG)
+    out = tmp_path / "outputs" / "c"
+    out.mkdir(parents=True)
+    json.dump({"video": {"fps": 60}}, open(out / "00_meta.json", "w"))
+    with open(out / "05_features.jsonl", "w") as fh:
+        fh.writelines(json.dumps(r) + "\n" for r in feats)
+    save_labels(tmp_path / "labels" / "c.subject.csv", [Mark(37, "left")], 60.0, "boxer_a", "subject")
+    argv = [str(tmp_path / "c.mp4"), "--outputs", str(tmp_path / "outputs"), "--labels", str(tmp_path / "labels"),
+            "--rule", "approach", "--tune", "boxer_a"]
+    assert evaluate_main(argv) == 0
+    text = capsys.readouterr().out
+    assert "punch_min_approach" in text and "punch_min_peak_ext" not in text
+
+
+# --------------------------------------------------------------------------- extension, filtered by Approach
+
+FILTERED = dataclasses.replace(CFG, punch_rule="extension_approach",  # both checks on, to test each
+                               punch_filter_min_approach=0.1, punch_filter_max_target_d=1.0)
+
+
+def test_filtered_rule_keeps_a_jab_that_closes_on_the_opponent():
+    ps = events_for(scripted(left=jab_angles), cfg=FILTERED, opponent=NEAR)
+    assert len(ps) == 1
+    assert ps[0]["approach"] == pytest.approx((98.7 - 49.2) / SCALE, abs=0.03)
+    assert ps[0]["target_d"] == pytest.approx(49.2 / SCALE, abs=0.02)
+    assert "rise" in ps[0]  # it is still the extension rule's Punch
+
+
+def test_filtered_rule_drops_a_straight_arm_raised_past_the_target():
+    frames = scripted(left=lambda f: jab_angles(f, peak=(-60.0, 0.0)))
+    assert len(events_for(frames, opponent=NEAR)) == 1
+    assert events_for(frames, cfg=FILTERED, opponent=NEAR) == []
+
+
+def test_filtered_rule_keeps_a_punch_when_the_opponents_pose_is_missing():
+    """No Opponent pose: Approach is unknown, so the filter has no evidence against the Punch."""
+    hidden = np.full((17, 2), np.nan)
+    ps = events_for(scripted(left=jab_angles), cfg=FILTERED, opponent=hidden)
+    assert len(ps) == 1 and ps[0]["approach"] is None and ps[0]["target_d"] is None
+
+
+def test_cli_evaluate_tunes_the_filtered_rule(tmp_path, capsys):
+    poses, boxers = records(scripted(left=jab_angles), opponent=NEAR)
+    feats = build_features(poses, boxers, {"subject": SCALE, "opponent": SCALE}, CFG)
+    out = tmp_path / "outputs" / "c"
+    out.mkdir(parents=True)
+    json.dump({"video": {"fps": 60}}, open(out / "00_meta.json", "w"))
+    with open(out / "05_features.jsonl", "w") as fh:
+        fh.writelines(json.dumps(r) + "\n" for r in feats)
+    save_labels(tmp_path / "labels" / "c.subject.csv", [Mark(37, "left")], 60.0, "boxer_a", "subject")
+    argv = [str(tmp_path / "c.mp4"), "--outputs", str(tmp_path / "outputs"), "--labels", str(tmp_path / "labels"),
+            "--rule", "extension_approach", "--tune", "boxer_a"]
+    assert evaluate_main(argv) == 0
+    text = capsys.readouterr().out
+    assert "punch_min_peak_ext" in text and "punch_filter_min_approach" in text

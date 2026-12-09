@@ -45,7 +45,14 @@ class Config:
                                       # added false ones (strict P green 0.60 -> 0.45, red 0.29 -> 0.14)
     torso_tolerance: float = 0.35  # frame unreliable when its torso length is off Body scale by more than this
 
-    # Punch detection (src/events.py). Extension = shoulder-to-wrist distance in Body scales.
+    # Punch detection (src/events.py). Two rules (docs/plan-v0.md, 2026-12-09 grilling):
+    #   "extension": the arm lengthens (shoulder-to-wrist distance, Body scales)
+    #   "approach":  the glove closes on the Opponent's head or torso (Approach, Body scales)
+    #   "extension_approach": the extension rule, keeping only Punches whose glove closes on the Opponent
+    punch_rule: str = "extension"  # approach failed its adoption test on boxing_clip1 (plan-v0 findings, 2026-12-09):
+    # more precise held out (green strict P 0.46 -> 0.82) but fewer labels matched both ways.
+    # extension_approach also failed it: held-out F1 up both ways (0.18 -> 0.24, 0.46 -> 0.51), matched labels not
+    # Extension = shoulder-to-wrist distance in Body scales.
     # Tune these on one boxer's Evaluation-set labels, report on another (python -m src.evaluate --tune).
     punch_min_peak_ext: float = 0.8  # arm must reach at least this far out (guard sits around 0.4-0.6)
     punch_min_rise: float = 0.3  # and extend by at least this much from where it started
@@ -57,6 +64,16 @@ class Config:
     punch_refractory_s: float = 0.1  # two Punches by the same hand can't peak closer than this
     punch_min_above_hips: float = -0.5  # wrist at the peak at least this high above the hip centre (Body scales):
     # body shots end near hip height (down to -0.3 seen), a hand on the floor / reach for the legs much lower (-0.74)
+    # approach rule only (the timing, return, tilt, hips and refractory settings above are shared).
+    # Tuned on green (boxing_clip1), held out on red.
+    punch_min_approach: float = 0.2  # the glove gets at least this much nearer the target
+    punch_max_target_d: float = 0.8  # and ends within this distance of it (99 = no limit)
+    punch_min_approach_speed: float = 4.0  # closing speed, Body scales per second
+    punch_approach_min_elbow_deg: float = 0.0  # elbow at the peak (0 = no check)
+    # extension_approach rule only: the extension settings above, then drop Punches that don't close on the Opponent.
+    # Tuned on green (boxing_clip1); both boxers' tunings chose no Approach check, only the distance limit
+    punch_filter_min_approach: float = 0.0  # Approach from the start to the peak (0 = no check)
+    punch_filter_max_target_d: float = 1.5  # glove-target distance at the peak (99 = no check)
     event_max_tilt_deg: float = 50.0  # torso further than this from vertical (e.g. on the floor): no Punch, no Guard down
 
     # Habits (src/features.py).
