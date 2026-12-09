@@ -176,3 +176,29 @@ Artifacts go in `outputs/<clip_stem>/`: `00_meta.json`, `01_detections.json`, `0
     - Spot-checked 46.7 s and 152.7 s, which were missing before: both boxers are correct.
   - **Scores on the larger usable set** (green 26, red 19 labels): defaults give strict P/R green 0.60 / 0.35, red 0.29 / 0.10. Tuned on green: green 0.54 / 0.54, red 0.20 / 0.16 (held out). Tuned on red: red 0.33 / 0.16, green 0.46 / 0.46 (held out).
   - **The punch detector is now the bottleneck,** not identity: most usable labels are still missed. Next: the per-rule misses (gaps in the pose, peak extension just under threshold, small rise), and parries counted as Punches.
+- **2026-12-04, punch detector diagnosis on `boxing_clip1` (45 usable labels). No detector change.**
+  - **Why usable labels are missed** (first rule that rejects the strongest extension peak near each label):
+    - peak extension 0.59–0.80, under 0.8 (14)
+    - rise too small (8), because the arm was already partly out, or the label was far from the peak
+    - missing pose at the peak (6)
+    - elbow 98–135° (5). Foreshortened arms and hooks: a 2D elbow angle shrinks when the arm points at the camera.
+    - 8 labels pass every rule.
+  - **Unmatched detections:**
+    - Red's are guard and parry movements: gloves moving near the face, speed 2.8–3.6.
+    - Three of green's are **possible label errors:** a left jab at 78.9 s with no label within 4 s; lefts detected at 70.5 s and 89.2 s, about 8 frames from labels marked *right* at 70.8 s and 88.9 s.
+  - **Changes tried, scored on both boxers at once** (strict P / R, green and red):
+
+    | change | green | red |
+    |---|---|---|
+    | defaults | 0.60 / 0.35 | 0.29 / 0.10 |
+    | peak_ext 0.7 | 0.58 / 0.42 | 0.25 / 0.10 |
+    | speed 4 | 0.61 / 0.31 | 0.50 / 0.10 |
+    | rise 0.2 | 0.65 / 0.42 | 0.25 / 0.10 |
+    | bridge pose gaps ≤ 2 frames | 0.62 / 0.39 | 0.40 / 0.21 |
+    | bridge ≤ 2 + rise 0.2 | 0.67 / 0.46 | 0.33 / 0.21 |
+
+  - **Conclusion:** thresholds have plateaued well under 0.7. Each label is worth 4–5 points, so these differences are mostly noise. What limits the detector is the footage:
+    - a handheld camera at changing angles, so 2D extension and elbow angle depend on where the camera is
+    - 30 fps, only 3–4 frames for the outward phase, so one masked wrist breaks a Punch
+  - Bridging short gaps would mean filling in masked keypoints. **Decided 2026-12-04: keep the no-fill-in rule**; gaps still break a Punch.
+  - **Next:** check the three suspected labels, and film footage that follows the Capture protocol (fixed side-on camera, ≥ 50 fps). M4's thresholds only mean anything on that kind of footage.
