@@ -89,6 +89,23 @@ def test_csv_round_trip_and_resume(tmp_path):
     assert load_labels(tmp_path / "missing.csv", "boxer_a", "subject") == []
 
 
+def test_a_boxer_with_no_punches_keeps_their_name(tmp_path):
+    p = tmp_path / "clip.opponent.csv"
+    save_labels(p, [], 30.0, "red2", "opponent")
+    assert p.read_text(encoding="utf-8").splitlines() == ["time_s,frame,boxer,role,hand", ",,red2,opponent,"]
+    assert label.load_labels_any(p) == ("red2", [])
+    assert load_labels(p, "red2", "opponent") == []
+    with pytest.raises(ValueError, match="red2"):
+        load_labels(p, "red", "opponent")  # still refused for someone else
+
+
+def test_a_file_with_no_boxer_name_is_refused_for_evaluation(tmp_path):
+    p = tmp_path / "clip.opponent.csv"
+    p.write_text("time_s,frame,boxer,role,hand\n", encoding="utf-8")  # written before the name was kept
+    with pytest.raises(ValueError, match="--boxer"):
+        label.load_labels_any(p)
+
+
 def test_resume_refuses_a_file_for_another_boxer(tmp_path):
     p = tmp_path / "clip.subject.csv"
     save_labels(p, [Mark(1, "left")], 60.0, "boxer_a", "subject")

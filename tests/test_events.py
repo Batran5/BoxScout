@@ -260,7 +260,7 @@ def test_cli_evaluate_tunes_on_a_group_and_pools_the_held_out_boxers(tmp_path, c
         with open(out / "05_features.jsonl", "w") as fh:
             fh.writelines(json.dumps(r) + "\n" for r in feats)
         save_labels(tmp_path / "labels" / f"{clip}.subject.csv", [Mark(37, "left")], 60.0, subj, "subject")
-        save_labels(tmp_path / "labels" / f"{clip}.opponent.csv", [Mark(37, "right")], 60.0, opp, "opponent")
+        save_labels(tmp_path / "labels" / f"{clip}.opponent.csv", [], 60.0, opp, "opponent")  # no Punches: name kept
     argv = [str(tmp_path / "c1.mp4"), str(tmp_path / "c2.mp4"), "--outputs", str(tmp_path / "outputs"),
             "--labels", str(tmp_path / "labels"), "--tune", "ann,di"]
     assert evaluate_main(argv) == 0

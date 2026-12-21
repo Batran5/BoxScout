@@ -9,6 +9,7 @@ detector, so they must not be nudged by what the pose model thinks.
 Mark the frame where the arm is at full extension. Pause and step if you need to. Hands are the
 boxer's OWN left/right, not the screen's. Labels are saved after every change to
 data/labels/<clip_stem>.<role>.csv with columns time_s, frame, boxer, role, hand. Re-running resumes.
+A boxer with no Punches gets one row with only boxer and role filled in, so their name is kept.
 
 Keys:
   l / r        mark a Punch by the boxer's left / right hand at this frame
@@ -135,6 +136,8 @@ def save_labels(path: Path, marks: list[Mark], fps: float, boxer: str, role: str
         w.writerow(COLUMNS)
         for m in sorted(marks):
             w.writerow([f"{m.frame / fps:.3f}", m.frame, boxer, role, m.hand])
+        if not marks:  # no Punches: still record whose file this is (the split is by boxer)
+            w.writerow(["", "", boxer, role, ""])
     os.replace(tmp, path)
 
 
@@ -149,9 +152,9 @@ def load_labels(path: Path, boxer: str, role: str) -> list[Mark]:
         if row["boxer"] != boxer or row["role"] != role:
             raise ValueError(f"{path} holds labels for boxer {row['boxer']!r} ({row['role']}), "
                              f"not {boxer!r} ({role}); pick another --boxer/--role or move the file")
-        if row["hand"] not in HANDS:
+        if row["frame"] and row["hand"] not in HANDS:
             raise ValueError(f"{path}: bad hand {row['hand']!r}")
-    return sorted(Mark(int(r["frame"]), r["hand"]) for r in rows)
+    return sorted(Mark(int(r["frame"]), r["hand"]) for r in rows if r["frame"])
 
 
 def load_labels_any(path: Path) -> tuple[str, list[Mark]]:
@@ -161,8 +164,10 @@ def load_labels_any(path: Path) -> tuple[str, list[Mark]]:
     names = {r["boxer"] for r in rows}
     if len(names) > 1:
         raise ValueError(f"{path} mixes boxers {sorted(names)}")
-    boxer = names.pop() if names else Path(path).stem
-    return boxer, load_labels(path, boxer, rows[0]["role"]) if rows else []
+    if not names:  # header only: written before names were kept for boxers with no Punches
+        raise ValueError(f"{path} has no boxer name: open it once with src.label --role .. --boxer NAME and quit")
+    boxer = names.pop()
+    return boxer, load_labels(path, boxer, rows[0]["role"])
 
 
 # ---------------------------------------------------------------- UI (OpenCV window)
