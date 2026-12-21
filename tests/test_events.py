@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from src.config import Config
-from src.evaluate import Sequence, load_sequences, match, score, tune
+from src.evaluate import Sequence, load_sequences, match, pooled, score, tune
 from src.evaluate import main as evaluate_main
 from src.events import detect_punches, find_events
 from src.features import HANDS, build_features, hand_series
@@ -229,6 +229,44 @@ def test_tune_picks_thresholds_on_one_boxer_and_reports_the_other():
     best, scores = tune([a, b], "a", strict)
     assert best["punch_min_speed"] <= 3.0
     assert scores["a"]["strict_recall"] == 1.0 and scores["b"]["strict_recall"] == 1.0
+
+
+def test_tune_on_a_group_of_boxers_pools_their_counts():
+    slowish = lambda f: jab_angles(f, out=14)  # noqa: E731
+    a = seq(scripted(left=slowish), [(46, "left")], boxer="a")
+    b = seq(scripted(left=jab_angles), [(37, "left")], boxer="b")
+    c = seq(scripted(left=jab_angles), [(37, "left")], boxer="c")
+    best, scores = tune([a, b, c], ["a", "b"], Config(punch_min_speed=10.0))
+    assert best["punch_min_speed"] <= 3.0  # a's slow jab only counts if the group's pooled score includes it
+    assert set(scores) == {"a", "b", "c"}
+    group = pooled(scores, ["a", "b"])
+    assert (group["labels"], group["hand_ok"], group["strict_recall"]) == (2, 2, 1.0)
+    assert pooled(scores, ["c"])["strict_recall"] == 1.0
+
+
+def test_tune_rejects_an_unknown_boxer_in_the_group():
+    a = seq(scripted(left=jab_angles), [(37, "left")], boxer="a")
+    with pytest.raises(ValueError, match="'zed'"):
+        tune([a], ["a", "zed"], CFG)
+
+
+def test_cli_evaluate_tunes_on_a_group_and_pools_the_held_out_boxers(tmp_path, capsys):
+    poses, boxers = records(scripted(left=jab_angles))
+    feats = build_features(poses, boxers, {"subject": SCALE, "opponent": SCALE}, CFG)
+    for clip, (subj, opp) in {"c1": ("ann", "bo"), "c2": ("cy", "di")}.items():
+        out = tmp_path / "outputs" / clip
+        out.mkdir(parents=True)
+        json.dump({"video": {"fps": 60}}, open(out / "00_meta.json", "w"))
+        with open(out / "05_features.jsonl", "w") as fh:
+            fh.writelines(json.dumps(r) + "\n" for r in feats)
+        save_labels(tmp_path / "labels" / f"{clip}.subject.csv", [Mark(37, "left")], 60.0, subj, "subject")
+        save_labels(tmp_path / "labels" / f"{clip}.opponent.csv", [Mark(37, "right")], 60.0, opp, "opponent")
+    argv = [str(tmp_path / "c1.mp4"), str(tmp_path / "c2.mp4"), "--outputs", str(tmp_path / "outputs"),
+            "--labels", str(tmp_path / "labels"), "--tune", "ann,di"]
+    assert evaluate_main(argv) == 0
+    text = capsys.readouterr().out
+    assert "tuned on (pooled)" in text and "held out (pooled)" in text
+    assert text.count("(tuned on)") == 2 and text.count("(held out)") == 2
 
 
 def test_cli_evaluate_reads_features_and_labels(tmp_path, capsys):

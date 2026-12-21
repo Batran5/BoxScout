@@ -122,30 +122,52 @@ def f1(p, r) -> float:
     return 0.0 if not p or not r else 2 * p * r / (p + r)
 
 
-def tune(seqs: list[Sequence], boxer: str, base: Config, tol_s: float = TOL_S) -> tuple[dict, dict]:
-    """Grid-search the grid of base.punch_rule on one boxer's sequences (strict F1).
-    Returns (best params, scores for everyone)."""
+def pooled(scores: dict[str, dict], boxers: list[str]) -> dict:
+    """Counts summed over a group of boxers, with precision/recall from the sums (each Punch weighs the same)."""
+    keys = ("detections", "labels", "matched", "hand_ok", "excluded")
+    a = {k: sum(scores[b][k] for b in boxers if b in scores) for k in keys}
+    div = lambda x, y: round(x / y, 3) if y else None  # noqa: E731
+    a.update(precision=div(a["matched"], a["detections"]), recall=div(a["matched"], a["labels"]),
+             strict_precision=div(a["hand_ok"], a["detections"]), strict_recall=div(a["hand_ok"], a["labels"]))
+    return a
+
+
+def tune(seqs: list[Sequence], boxers: str | list[str], base: Config, tol_s: float = TOL_S) -> tuple[dict, dict]:
+    """Grid-search the grid of base.punch_rule on one boxer's, or a group's, sequences (strict F1 of the
+    pooled counts). Returns (best params, scores for everyone)."""
+    group = [boxers] if isinstance(boxers, str) else list(boxers)
+    known = {s.boxer for s in seqs}
+    missing = [b for b in group if b not in known]
+    if missing:
+        raise ValueError(f"no labelled sequences for boxer {missing[0]!r} (have: {', '.join(sorted(known))})")
     grid = GRIDS[base.punch_rule]
-    mine = [s for s in seqs if s.boxer == boxer]
-    if not mine:
-        raise ValueError(f"no labelled sequences for boxer {boxer!r}")
+    mine = [s for s in seqs if s.boxer in group]
     best, best_f = {}, -1.0
     for values in itertools.product(*grid.values()):
         params = dict(zip(grid, values))
-        r = score(mine, dataclasses.replace(base, **params), tol_s)[boxer]
+        r = pooled(score(mine, dataclasses.replace(base, **params), tol_s), group)
         f = f1(r["strict_precision"], r["strict_recall"])
         if f > best_f:
             best, best_f = params, f
     return best, score(seqs, dataclasses.replace(base, **best), tol_s)
 
 
-def _print(scores: dict[str, dict], tuned_on: str | None = None):
+def _print(scores: dict[str, dict], tuned_on: list[str] | None = None):
     fmt = lambda v: "  -  " if v is None else f"{v:5.2f}"  # noqa: E731
-    print(f"{'boxer':16} {'labels':>6} {'dets':>5}  {'P':>5} {'R':>5}  {'strict P':>8} {'strict R':>8}  excluded")
-    for b, a in sorted(scores.items()):
-        tag = "  (tuned on)" if b == tuned_on else ("  (held out)" if tuned_on else "")
-        print(f"{b:16} {a['labels']:6d} {a['detections']:5d}  {fmt(a['precision'])} {fmt(a['recall'])}  "
+
+    def row(name, a, tag=""):
+        print(f"{name:20} {a['labels']:6d} {a['detections']:5d}  {fmt(a['precision'])} {fmt(a['recall'])}  "
               f"{fmt(a['strict_precision']):>8} {fmt(a['strict_recall']):>8}  {a['excluded']}{tag}")
+
+    print(f"{'boxer':20} {'labels':>6} {'dets':>5}  {'P':>5} {'R':>5}  {'strict P':>8} {'strict R':>8}  excluded")
+    for b, a in sorted(scores.items()):
+        row(b, a, "" if tuned_on is None else ("  (tuned on)" if b in tuned_on else "  (held out)"))
+    if tuned_on is not None:
+        held = [b for b in scores if b not in tuned_on]
+        if len(tuned_on) > 1:
+            row("tuned on (pooled)", pooled(scores, tuned_on))
+        if len(held) > 1:
+            row("held out (pooled)", pooled(scores, held))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -154,17 +176,19 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--outputs", type=Path, default=Path("outputs"))
     ap.add_argument("--labels", type=Path, default=Path("data/labels"))
     ap.add_argument("--tol", type=float, default=TOL_S, help="seconds between a label and a detected peak")
-    ap.add_argument("--tune", metavar="BOXER", help="grid-search thresholds on this boxer; report the rest")
+    ap.add_argument("--tune", metavar="BOXER[,BOXER...]",
+                    help="grid-search thresholds on these boxers (pooled); report the rest as held out")
     ap.add_argument("--rule", choices=sorted(GRIDS), help="Punch rule to score (default: config.py's punch_rule)")
     args = ap.parse_args(argv)
     cfg = Config() if args.rule is None else dataclasses.replace(Config(), punch_rule=args.rule)
     try:
         seqs = load_sequences(args.clips, args.outputs, args.labels)
         if args.tune:
-            best, scores = tune(seqs, args.tune, cfg, args.tol)
-            print(f"best {cfg.punch_rule} thresholds for {args.tune} (strict F1): {best}")
-            _print(scores, args.tune)
-            held = [a for b, a in scores.items() if b != args.tune]
+            group = [b.strip() for b in args.tune.split(",") if b.strip()]
+            best, scores = tune(seqs, group, cfg, args.tol)
+            print(f"best {cfg.punch_rule} thresholds for {', '.join(group)} (strict F1): {best}")
+            _print(scores, group)
+            held = [a for b, a in scores.items() if b not in group]
             if not held:
                 print("warning: no other boxer to report on; the done-test needs a held-out boxer")
             print("config.py is unchanged: copy the values above into it if you accept them")
