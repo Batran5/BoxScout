@@ -2,6 +2,7 @@
 
 Identity-uncertain frames are skipped: their boxes may belong to the wrong boxer, and they are
 excluded from findings anyway.
+A wrist guessed at behind the boxer's own body is masked too, and the hand is listed as hidden.
 """
 
 from collections.abc import Iterable
@@ -48,6 +49,23 @@ def _round_frames(rounds: list[dict], fps: float, n: int) -> list[list[int]]:
     return [[f for f in range(n) if r["start_s"] <= f / fps < r["end_s"]] for r in rounds]
 
 
+def _mask_hidden_hands(raw: dict[str, list], cfg) -> tuple[dict[str, list], dict[str, list]]:
+    """-> (raw with hidden wrists as NaN, per identity and frame the hidden hands)."""
+    out, hidden = {}, {}
+    for ident in IDENTS:
+        out[ident], hidden[ident] = [], []
+        for p in raw[ident]:
+            hands = [] if p is None else [h for h in kp.HANDS
+                                          if kp.hand_hidden(p[0], h, cfg.hidden_min_back, cfg.hidden_max_side)]
+            if hands:
+                k = p[0].copy()
+                k[[kp.IDX[f"{h}_wrist"] for h in hands]] = np.nan
+                p = (k, p[1])
+            out[ident].append(p)
+            hidden[ident].append(hands)
+    return out, hidden
+
+
 def analyse(raw: dict[str, list], boxer_frames: list[dict], rounds: list[dict], fps: float, cfg) -> tuple[list, dict]:
     """-> (per-frame records for 04_poses.jsonl, summary dict)."""
     n = len(boxer_frames)
@@ -56,6 +74,8 @@ def analyse(raw: dict[str, list], boxer_frames: list[dict], rounds: list[dict], 
     pooled = sorted({f for fr in per_round for f in fr})
     summary = {"model": cfg.pose_model, "kpt_thr": cfg.pose_kpt_thr, "body_scale": {}, "coverage": {},
                "unreliable_frames": {}, "warnings": []}
+    raw, hidden = _mask_hidden_hands(raw, cfg)
+    summary["hidden_hand_frames"] = {i: {h: sum(h in f for f in hidden[i]) for h in kp.HANDS} for i in IDENTS}
     scales, frame_scales = {}, {}
     half = round(cfg.body_scale_window_s * fps / 2)
     for ident in IDENTS:
@@ -98,6 +118,7 @@ def analyse(raw: dict[str, list], boxer_frames: list[dict], rounds: list[dict], 
                 "torso_px": None if torso is None else round(torso, 1),
                 "scale_px": None if scale is None else round(scale, 1),
                 "reliable": bool(reliable),
+                "hidden": hidden[ident][f],
             }
         records.append(rec)
     summary["unreliable_frames"] = unreliable

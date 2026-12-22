@@ -15,7 +15,7 @@ from src.features import HANDS, build_features, hand_series
 from src.keypoints import IDX
 from src.label import Mark, save_labels
 
-CFG = Config()
+CFG = Config(punch_rule="extension")  # most scripted jabs are thrown out of range, to test the arm alone
 SCALE = 70.0  # torso length in px: Body scale
 SUBJECT_BOX = [250, 150, 350, 400]  # centre x 300
 OPPONENT_BOX = [550, 150, 650, 400]  # centre x 600 -> Subject faces right (+x)
@@ -235,11 +235,21 @@ def test_score_counts_wrong_hand_as_found_but_not_strict():
     assert r["precision"] == 1.0 and r["strict_recall"] == pytest.approx(1 / 3, abs=0.001)
 
 
+def test_recall_over_all_labels_counts_the_ones_on_identity_uncertain_frames():
+    """Leaving frames out can't make recall_all look better: their labels still count."""
+    s = seq(scripted(left=jab_angles), [(37, "left")])
+    s.uncertain_labels = [(120, "left"), (140, "right"), (160, "left")]
+    s.excluded = 3
+    r = score([s], CFG)["a"]
+    assert (r["strict_recall"], r["strict_recall_all"]) == (1.0, 0.25)
+    assert pooled({"a": r}, ["a"])["strict_recall_all"] == 0.25
+
+
 def test_tune_picks_thresholds_on_one_boxer_and_reports_the_other():
     slowish = lambda f: jab_angles(f, out=14)  # noqa: E731  ~3.2 Body scales/s peak: missed at 4.0, found at 2.5
     a = seq(scripted(left=slowish), [(46, "left")], boxer="a")
     b = seq(scripted(left=jab_angles), [(37, "left")], boxer="b")
-    strict = Config(punch_min_speed=10.0)
+    strict = Config(punch_rule="extension", punch_min_speed=10.0)
     assert score([a], strict)["a"]["recall"] == 0.0
     best, scores = tune([a, b], "a", strict)
     assert best["punch_min_speed"] <= 3.0
@@ -251,7 +261,7 @@ def test_tune_on_a_group_of_boxers_pools_their_counts():
     a = seq(scripted(left=slowish), [(46, "left")], boxer="a")
     b = seq(scripted(left=jab_angles), [(37, "left")], boxer="b")
     c = seq(scripted(left=jab_angles), [(37, "left")], boxer="c")
-    best, scores = tune([a, b, c], ["a", "b"], Config(punch_min_speed=10.0))
+    best, scores = tune([a, b, c], ["a", "b"], Config(punch_rule="extension", punch_min_speed=10.0))
     assert best["punch_min_speed"] <= 3.0  # a's slow jab only counts if the group's pooled score includes it
     assert set(scores) == {"a", "b", "c"}
     group = pooled(scores, ["a", "b"])
@@ -385,6 +395,12 @@ def test_approach_rule_finds_a_jab_at_the_opponents_head():
     assert "opposite_drop" in p
 
 
+def test_the_default_rule_is_approach():
+    """ADR 0002: a jab in range is a Punch, the same jab at someone out of range is not."""
+    assert len(events_for(scripted(left=jab_angles), cfg=Config(), opponent=NEAR)) == 1
+    assert events_for(scripted(left=jab_angles), cfg=Config(), opponent=skeleton(x0=600, direction=-1)) == []
+
+
 def test_approach_rule_counts_a_body_shot():
     down = (30.0, 0.0)  # straight arm angled down: wrist ends at (360.6, 235), level with the torso centre (64.4 px)
     cfg = dataclasses.replace(APPROACH, punch_max_target_d=1.0)  # this synthetic body shot ends 0.89 away
@@ -485,3 +501,52 @@ def test_cli_evaluate_tunes_the_filtered_rule(tmp_path, capsys):
     assert evaluate_main(argv) == 0
     text = capsys.readouterr().out
     assert "punch_min_peak_ext" in text and "punch_filter_min_approach" in text
+
+
+# --------------------------------------------------------------------------- hidden hands: shoulder turn
+
+def turning(f, start=30, out=8, back=10, advance=45.0):
+    """Seen from behind, facing right: the left shoulder swings past the right one and back."""
+    u = (f - start) / out if f <= start + out else 1 - (f - start - out) / back
+    k = skeleton()
+    k[IDX["left_shoulder"]] = [275 + advance * min(max(u, 0), 1), 200]
+    k[IDX["right_shoulder"]] = [315, 200]
+    k[IDX["left_elbow"]] = k[IDX["left_wrist"]] = [np.nan, np.nan]
+    return k
+
+
+def hidden_events(frames, hidden, cfg=Config()):
+    poses, boxers = records(frames, opponent=NEAR)
+    for f in hidden:
+        poses[f]["subject"]["hidden"] = ["left"]
+    feats = build_features(poses, boxers, {"subject": SCALE, "opponent": SCALE}, cfg)
+    rounds = [{"round": 1, "start_s": 0.0, "end_s": len(frames) / 60}]
+    return find_events(feats, 60, cfg, "orthodox", rounds)["boxers"]["subject"]["punches"]
+
+
+def test_a_shoulder_turn_with_a_hidden_hand_is_a_punch():
+    ps = hidden_events([turning(f) for f in range(120)], range(120))
+    assert [(p["hand"], p["by"], p["peak"]) for p in ps] == [("left", "shoulder", 38)]
+    assert ps[0]["turn"] == pytest.approx(45 / SCALE, abs=0.02) and ps[0]["approach"] is None
+    assert ps[0]["return_drop"] is None  # nobody can see where that hand went
+
+
+def test_the_hand_only_has_to_be_hidden_at_some_point_of_the_turn():
+    assert len(hidden_events([turning(f) for f in range(120)], range(28, 34))) == 1
+
+
+def test_a_shoulder_turn_of_a_hand_in_view_is_not_a_punch():
+    assert hidden_events([turning(f) for f in range(120)], []) == []
+
+
+def test_a_small_or_one_way_shoulder_turn_is_not_a_punch():
+    assert hidden_events([turning(f, advance=20) for f in range(120)], range(120)) == []
+    assert hidden_events([turning(min(f, 38)) for f in range(120)], range(120)) == []  # turned and stayed
+
+
+def test_glove_and_shoulder_never_count_the_same_punch_twice():
+    frames = scripted(left=jab_angles)
+    for f, k in enumerate(frames):
+        k[IDX["left_shoulder"]] = turning(f)[IDX["left_shoulder"]]
+    ps = hidden_events(frames, range(30, 33))
+    assert [p["by"] for p in ps] == ["glove"]

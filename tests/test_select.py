@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from src.run import main
-from src.select_boxers import SelectParams, build_segments, select
+from src.select_boxers import SelectParams, build_segments, identity_frames, select
 
 H, W = 400, 800
 RED, BLUE, GREY = (40, 40, 220), (220, 60, 40), (90, 90, 90)  # BGR
@@ -167,6 +167,24 @@ def test_a_little_overlap_at_sparring_range_keeps_identities():
     assert all(rec["track_ids"] == {"subject": 1, "opponent": 2} for rec in out["frames"])
 
 
+@pytest.mark.parametrize("gap, same_colours, uncertain", [
+    (24, False, False),  # box IoU 0.43: normal when Punches land
+    (16, False, True),   # box IoU 0.58: skeletons get mixed up
+    (24, True, True),    # the colours don't say who is who, so any overlap limit is irrelevant
+])
+def test_overlap_up_to_half_is_certain_if_the_colours_are_clear(gap, same_colours, uncertain):
+    """identity_frames directly: solid-colour boxes painted over each other lose the colours real boxers keep."""
+    tracks = [[{"id": 1, "box": box_at(400 - gap / 2)}, {"id": 2, "box": box_at(400 + gap / 2)}] for _ in range(10)]
+    segs, per_frame = build_segments(tracks, SelectParams())
+    red, blue = np.array([1.0, 0.0]), np.array([0.0, 1.0])
+    for s in segs:
+        s.hist = (red + blue) / 2 if same_colours else red if s.track_id == 1 else blue
+    assignment = [{"subject": ids[1], "opponent": ids[2]} for ids in per_frame]
+    out = identity_frames(segs, assignment, {"subject": red, "opponent": blue}, FPS, SelectParams())
+    assert all(rec["track_ids"] == {"subject": 1, "opponent": 2} for rec in out)
+    assert all(rec["uncertain"] == uncertain for rec in out)
+
+
 def test_cli_select_needs_both_ids(tmp_path, capsys):
     clip = tmp_path / "c.mp4"
     clip.write_bytes(b"")  # never opened: argument errors come first
@@ -174,3 +192,67 @@ def test_cli_select_needs_both_ids(tmp_path, capsys):
         main([str(clip), "--subject", "1"])
     with pytest.raises(SystemExit):
         main([str(clip), "--at", "0:01"])
+
+
+def two_tone(img, box, colour, other, split=0.56):
+    """A boxer seen from another side: most of the box in their colour, the right part in another."""
+    x1, y1, x2, y2 = (int(v) for v in box)
+    img[y1:y2, x1:x2] = colour
+    img[y1:y2, int(x1 + split * (x2 - x1)):x2] = other
+    return img
+
+
+def test_a_boxer_seen_from_another_side_is_picked_up_again():
+    """sparring_2 at 5:18: after a camera cut the Subject comes back on a new track, showing their back.
+    The colours are a bit too far from their profile (~0.47) but nothing like the Opponent's."""
+    tracks, frames = [], []
+    for f in range(60):
+        rb, bb = box_at(300), box_at(420)
+        img = draw([(rb, RED), (bb, BLUE)])
+        if f >= 30:
+            two_tone(img, rb, RED, GREY)
+        tracks.append([{"id": 1 if f < 30 else 3, "box": rb}, {"id": 2, "box": bb}])
+        frames.append(img)
+    out = run_select(tracks, frames)
+    assert all(fr["track_ids"] == {"subject": 3, "opponent": 2} for fr in out["frames"][35:])
+
+
+def scene_bystander(boxer_undetected_for):
+    """The Subject leaves at frame 30 and a smaller person in the same colour stands behind the Opponent.
+    For the first `boxer_undetected_for` frames after that, the Opponent isn't detected either."""
+    tracks, frames = [], []
+    for f in range(90):
+        rb, bb, small = box_at(300), box_at(420), box_at(330, w=30, h=150, top=100)
+        if f < 30:
+            tracks.append([{"id": 1, "box": rb}, {"id": 2, "box": bb}])
+            frames.append(draw([(rb, RED), (bb, BLUE)]))
+        else:
+            tr = [{"id": 9, "box": small}]
+            tracks.append(tr if f < 30 + boxer_undetected_for else tr + [{"id": 2, "box": bb}])
+            frames.append(draw([(small, RED), (bb, BLUE)]))
+    return tracks, frames
+
+
+@pytest.mark.parametrize("undetected", [0, 5])
+def test_a_person_much_smaller_than_the_boxers_is_never_picked(undetected):
+    """Boxers are the largest people in frame; ringside people are not, even if they are for a moment
+    (undetected=5: nobody bigger was detected just then)."""
+    out = run_select(*scene_bystander(undetected))
+    assert all(9 not in fr["track_ids"].values() for fr in out["frames"])
+
+
+def test_a_wide_low_box_is_never_picked():
+    """Someone leaning through the ropes: the box covers enough area, but is far lower than the boxer's."""
+    tracks, frames = [], []
+    for f in range(90):
+        rb, bb = box_at(260, w=110), box_at(420, w=110)
+        w, h = bb[2] - bb[0], bb[3] - bb[1]
+        wide = [190, bb[3] - 0.4 * h, 190 + 1.3 * w, bb[3]]  # 52% of the boxer's area, 40% of the height
+        if f < 30:
+            tracks.append([{"id": 1, "box": rb}, {"id": 2, "box": bb}])
+            frames.append(draw([(rb, RED), (bb, BLUE)]))
+        else:
+            tracks.append([{"id": 9, "box": wide}, {"id": 2, "box": bb}])
+            frames.append(draw([(wide, RED), (bb, BLUE)]))
+    out = run_select(tracks, frames)
+    assert all(9 not in fr["track_ids"].values() for fr in out["frames"])

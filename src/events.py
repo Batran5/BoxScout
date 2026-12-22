@@ -17,6 +17,9 @@ same question of the glove's distance to the Opponent instead of the arm's lengt
 their head or torso by at least punch_min_approach Body scales, fast enough, ending within
 punch_max_target_d of it, and moves off again. A 2D arm pointed at a moving camera looks short, and a
 parry straightens the arm without nearing the Opponent; Approach is meant to be robust to both.
+When a hand is hidden behind the boxer's own body, its glove can't be followed. Then the shoulder decides
+(shoulder_turns): the punching shoulder swings ahead of the other one, towards the Opponent, and back.
+Those Punches have by = "shoulder" and no approach; the rest have by = "glove".
 The "extension_approach" rule keeps the extension rule's Punches and drops those whose glove does not
 close on the Opponent (Approach below punch_filter_min_approach, or ending further than
 punch_filter_max_target_d). Without the Opponent's pose Approach is unknown and the Punch is kept.
@@ -145,6 +148,48 @@ def detect_punches_approach(s: dict[str, np.ndarray], fps: float, cfg) -> list[d
     return _one_per_movement(cands, "approach", fps, cfg)
 
 
+def shoulder_turns(s: dict[str, np.ndarray], fps: float, min_turn: float, cfg) -> list[dict]:
+    """One hand's series -> [{start, peak, end, turn}]: this shoulder gets at least min_turn Body scales further
+    ahead of the other one, towards the Opponent, and swings back. It needs no wrist, so it also works
+    for a hidden hand, but it is weaker evidence of a Punch than the glove."""
+    L, tilt = s["lead"], s["tilt"]
+    n = len(L)
+    max_out, max_ret = max(1, round(cfg.punch_max_out_s * fps)), max(1, round(cfg.punch_max_return_s * fps))
+    cands = []
+    for p in range(1, n - 1):
+        if np.isnan(L[p - 1:p + 2]).any() or not (L[p] > L[p - 1] and L[p] >= L[p + 1]):
+            continue
+        if np.isnan(tilt[p]) or tilt[p] > cfg.event_max_tilt_deg:
+            continue
+        t = p
+        while t - 1 >= max(p - max_out, 0) and not np.isnan(L[t - 1]) and L[t - 1] <= L[t] + 0.02:
+            t -= 1
+        start = t + int(np.argmin(L[t:p + 1]))
+        turn = L[p] - L[start]
+        if turn < min_turn:
+            continue
+        for u in range(p + 1, min(p + max_ret, n - 1) + 1):
+            if np.isnan(L[u]):
+                break
+            if L[u] <= L[p] - cfg.punch_return_frac * turn:
+                cands.append({"start": int(start), "peak": int(p), "end": int(u), "turn": round(float(turn), 3)})
+                break
+    return _one_per_movement(cands, "turn", fps, cfg)
+
+
+def _with_hidden_hand(punches: list[dict], s: dict[str, np.ndarray], fps: float, cfg) -> list[dict]:
+    """Add the shoulder turns during which this hand was hidden at some point."""
+    out = [{**p, "by": "glove", "turn": None} for p in punches]
+    if cfg.punch_hidden_min_turn <= 0 or not np.nansum(s["hidden"]):
+        return out
+    gap = cfg.punch_hidden_gap_s * fps
+    for q in shoulder_turns(s, fps, cfg.punch_hidden_min_turn, cfg):
+        if np.nansum(s["hidden"][q["start"]:q["end"] + 1]) and all(abs(q["peak"] - p["peak"]) > gap for p in punches):
+            out.append({**q, "by": "shoulder", "approach": None, "target_d": None, "speed": None,
+                        "elbow_deg": None, "reach": None})
+    return sorted(out, key=lambda p: p["peak"])
+
+
 def filter_by_approach(punches: list[dict], s: dict[str, np.ndarray], cfg) -> list[dict]:
     """Attach Approach (furthest glove-target distance from start to peak, minus the nearest within
     2 frames of the peak) and target_d to extension Punches; drop those that don't close on the Opponent."""
@@ -166,7 +211,7 @@ def filter_by_approach(punches: list[dict], s: dict[str, np.ndarray], cfg) -> li
 def punches_for(s: dict[str, np.ndarray], fps: float, cfg) -> list[dict]:
     """The configured Punch rule for one hand's series."""
     if cfg.punch_rule == "approach":
-        return detect_punches_approach(s, fps, cfg)
+        return _with_hidden_hand(detect_punches_approach(s, fps, cfg), s, fps, cfg)
     if cfg.punch_rule == "extension":
         return detect_punches(s, fps, cfg)
     if cfg.punch_rule == "extension_approach":

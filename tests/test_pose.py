@@ -172,3 +172,37 @@ def test_real_rtmpose_returns_17_keypoints_per_box():
     url, size = POSE_MODELS["m"]
     k, s = PoseEstimator(url, size)(np.zeros((400, 400, 3), np.uint8), [BOX, [200, 50, 300, 350]])
     assert k.shape == (2, 17, 2) and s.shape == (2, 17)
+
+
+# --- hidden hands ---
+
+def from_behind(wrist_x):
+    """Back to the camera (right shoulder on the image's right), left wrist at wrist_x, level with the belly."""
+    k = stick_figure(BOX)
+    for part, half in (("shoulder", 25), ("hip", 18)):
+        y = k[kp.IDX[f"left_{part}"]][1]
+        k[kp.IDX[f"left_{part}"]], k[kp.IDX[f"right_{part}"]] = [130 - half, y], [130 + half, y]
+    k[kp.IDX["left_wrist"]], k[kp.IDX["right_wrist"]] = [wrist_x, 180], [200, 180]
+    return k
+
+
+def test_a_wrist_inside_the_torso_seen_from_behind_is_hidden():
+    behind, front = from_behind(130), from_behind(130)
+    front[[5, 6]], front[[11, 12]] = front[[6, 5]], front[[12, 11]]  # same outline, facing the camera
+    assert kp.hand_hidden(behind, "left", CFG_POSE.hidden_min_back, CFG_POSE.hidden_max_side)
+    assert not kp.hand_hidden(front, "left", CFG_POSE.hidden_min_back, CFG_POSE.hidden_max_side)
+    outside = from_behind(60)  # the glove sticks out past the body: it can be seen
+    assert not kp.hand_hidden(outside, "left", CFG_POSE.hidden_min_back, CFG_POSE.hidden_max_side)
+
+
+def test_hidden_hands_lose_their_guessed_wrist_and_their_coverage():
+    raw = {"subject": [(from_behind(130), np.full(17, 0.9))] * 5, "opponent": [None] * 5}
+    recs, summary = analyse(raw, boxer_frames(5), [{"round": 1, "start_s": 0, "end_s": 1}], 5.0, CFG_POSE)
+    r = recs[0]["subject"]
+    assert r["hidden"] == ["left"] and r["kpts"][kp.IDX["left_wrist"]] is None
+    assert r["kpts"][kp.IDX["right_wrist"]] is not None
+    cov = summary["coverage"]["subject"]["pooled"]
+    assert cov["left"]["of_frames"] == 0 and cov["right"]["of_frames"] == 1
+
+
+CFG_POSE = Config(body_scale_min_frames=1)

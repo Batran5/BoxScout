@@ -26,8 +26,8 @@ One gym clip in → pose overlay video, a per-round + pooled habit stats JSON, a
    - **Identity-uncertain frames**: frames where the two boxes overlap heavily are greyed out on the overlay and excluded from findings, as before.
    - If the two profiles are too similar to tell apart (e.g. matching kit), add a `similar_appearance` warning and fall back to position.
 3. **Pose**: RTMPose on the two selected boxes. Keypoints with confidence < 0.3 are masked (NaN), not filled in. Identity-uncertain frames are skipped (their boxes may be the wrong boxer).
-4. **Normalise**: **Body scale** = one median upright torso length per boxer per clip (torso = hip centre to shoulder centre, upright = within 30° of vertical; fewer than 20 upright frames falls back to all frames with a warning). A frame is unreliable when its torso length is more than 35% off Body scale. **Visibility coverage** is recorded per hand (shoulder, elbow and wrist all visible), per round and pooled, over all frames and over identity-certain frames.
-5. **Punch events**: the wrist moves away from the same-side shoulder fast enough (in Body scale/s) and the elbow opens past ~150°, then the arm retracts. Each event stores the hand, its peak frame, reach, and inter-boxer distance.
+4. **Normalise**: **Body scale** = the median upright torso length per boxer in a rolling 1 s window ([ADR 0002](adr/0002-approach-punch-rule-and-rolling-body-scale.md)) (torso = hip centre to shoulder centre, upright = within 30° of vertical; fewer than 20 upright frames in the window falls back to the clip-wide value). A frame is unreliable when its torso length is more than 35% off Body scale. **Visibility coverage** is recorded per hand (shoulder, elbow and wrist all visible), per round and pooled, over all frames and over identity-certain frames.
+5. **Punch events**: the glove closes on the Opponent's nose or torso centre far and fast enough (in Body scales), ends near it, then moves off (ADR 0002; `--rule extension` scores the earlier arm-straightening rule). Each event stores the hand, its peak frame, reach, and inter-boxer distance.
    - Also required (added 2026-12-04 after real-footage false positives): the arm points towards the Opponent, the torso is within 50° of vertical, the wrist ends above the boxer's own hips, and no frame of the Punch is identity-uncertain, unreliable or missing a pose. Nothing is interpolated across gaps.
    - All thresholds are in `config.py` (`punch_*`, `event_*`) and are tuned with `python -m src.evaluate --tune BOXER`.
 6. **Habits for each Punch** (yes/no):
@@ -36,7 +36,7 @@ One gym clip in → pose overlay video, a per-round + pooled habit stats JSON, a
    - Continuous guard height relative to the nose is reported too, as a mean with a CI.
 7. **Stats**:
    - Habit rates use a Wilson 95% CI. Means use a block bootstrap (1 s blocks).
-   - Flag a Habit only when the pooled rounds give n ≥ 30 for that hand, the Wilson lower bound is ≥ 0.5, that hand's pooled coverage is ≥ 60%, and there are no blocking protocol warnings.
+   - Flag a Habit only when the pooled rounds give n ≥ 30 for that hand, the Wilson lower bound is ≥ 0.5, that hand's pooled coverage is ≥ 60%, the rate is clearly above the Usual rate (ADR 0003), and there are no blocking protocol warnings.
    - If a Habit doesn't qualify, its result is `insufficient_evidence` or `insufficient_visibility`.
    - Per-round tables are descriptive only.
 8. **Distance**: hip midpoints, divided by the mean Body scale. Descriptive only (a distribution per round, plus the value at each Punch).
@@ -83,7 +83,7 @@ Artifacts go in `outputs/<clip_stem>/`: `00_meta.json`, `01_detections.json`, `0
   - **Footage:** adults only, with their consent. Filmed to the Capture protocol where possible: fixed camera, side-on, whole ring in frame, ≥50 fps (most phones do 60). One `data/clips/<name>.mp4` per session, never committed.
   - **Labelling:** `python -m src.label <clip> --role subject|opponent --boxer NAME` for both boxers in every clip. Use the same NAME for a boxer across clips, because the split is by boxer, and a different NAME for every different person (the second clip's red boxer is not boxing_clip1's red: call them `red2`). Quit the labeller even for a boxer who throws no Punches: the file then still records their name.
   - *Done when* the set has ≥200 labelled Punches from ≥4 different boxers (so that tuning and held-out groups each have more than one boxer), and the M4 done-test has been rerun on it with the tuning boxers and held-out boxers named in advance (`python -m src.evaluate <clips...> --tune A,B`: thresholds are tuned on the pooled counts of A and B, and the held-out boxers are reported one by one and pooled). Each Punch rule (extension, approach, extension_approach) gets rerun too, since boxing_clip1 alone couldn't separate them.
-  - **Status (2026-12-21): 30 fps development set until better footage exists.** Only 30 fps footage is available for now. The next clip is a longer one of two new boxers, white and red2. With boxing_clip1 that makes 4 boxers. Proposed groups, to confirm before tuning: tune on green and white, hold out red and red2, so each group spans both clips.
+  - **Status (2026-12-21): 30 fps development set until better footage exists.** Only 30 fps footage is available for now. The next clip is a longer one of two new boxers, white and red2: `sparring_2.mp4`, 9 min, 30 fps, 1080p (both boxers adults, confirmed by the user 2026-12-21). With boxing_clip1 that makes 4 boxers. Proposed groups, to confirm before tuning: tune on green and white, hold out red and red2, so each group spans both clips.
     - Everything runs at 30 fps. Scores and threshold choices on it are **development numbers**: they compare Punch rules and settings, but they don't pass M4 or M6.
     - Every 30 fps clip breaks the Capture protocol (`fps<50` warning), so the report blocks all Flags. That's intended, not a bug.
     - **The M4 and M6 done-tests are deferred** until there is ≥50 fps footage: at least one clip, ideally with boxers not in the development set, used only as the final held-out test. Relaxing the protocol to 30 fps would change ADR 0001. It needs evidence first, such as the same detector scored on 30 fps and 60 fps footage of similar sparring.
@@ -282,3 +282,97 @@ Artifacts go in `outputs/<clip_stem>/`: `00_meta.json`, `01_detections.json`, `0
   - **Fails the same adoption test.** Held-out F1 rises both ways, but matched labels don't rise by 2. Both tunings chose no Approach check, only a distance limit (1.5 on green, 0.8 on red). What helps is "the glove ends near the Opponent", not "the glove moved toward them". Defaults: 0.0 / 1.5.
   - **The test doesn't suit a filter.** A filter can only remove detections, so it can't add matched labels (the small changes here come from retuning the extension thresholds alongside it). The test was written for a replacement detector. A fair test for a filter is whether precision rises with recall unchanged, and here it does: strict precision +0.10 (red) and +0.19 (green), recall −0.00 / −0.04. Decided 2026-12-09: keep the test as agreed and leave the filter off.
   - Recall stays the limit (red 0.16 at best). More labelled footage, ideally meeting the Capture protocol, is the way to move it.
+- **2026-12-22, second clip (`sparring_2`) labelled; Punches lost before the Punch rule diagnosed.** 378 new labels (white 159, red2 219); 435 in total from 4 boxers. Only 133 of the 378 had a usable pose at the labelled frame.
+  - **Visible boxer not selected: fixed.** `max_app_dist` 0.42 was too strict once a cut showed a boxer from another side (it blocked the nearest box on 70 of 85 labelled misses), and nothing else kept ringside people out, so loosening it alone picked coaches and bystanders. New `prominence` rule: a candidate's box must be ≥ 0.4 of the largest box's area, now and over its segment; `max_app_dist` is now 0.5. On 100 hand-marked random frames (7 too tangled to judge): right boxes 123 → 154 of 157, wrong 2 → 2, missed 34 → 3. The settings were chosen on those frames; in a fresh random sample all 28 newly found boxes were right. Some boxes that switched person are still wrong (e.g. a coach around 8:02).
+  - **"Unreliable" poses: caused by one Body scale per clip.** Torso length varies 0.67–1.83x of the clip value as the camera changes. A 1–2 s rolling Body scale recovers 42–43 of the 44 labelled Punches lost to it.
+  - **Identity-uncertain frames: a rule, not a bug.** With one boxer hidden, the visible one is discarded too: 80 labelled Punches where the puncher was selected. The visible boxer was right in 24 of 24 samples. Not checked: whether the pose picks up the hidden boxer's limbs. Open decision (it changes the glossary term and what is scored).
+  - **Scores**, strict, tuned on one pair and scored on the other (30 fps development numbers):
+
+    | selection, Body scale | rule | red + red2 held out: P / R / F1, matched | green + white held out: P / R / F1, matched |
+    |---|---|---|---|
+    | old, one per clip | extension | 0.39 / 0.18 / 0.25, 26 of 146 | 0.39 / 0.17 / 0.24, 20 of 114 |
+    | old, one per clip | approach | 0.66 / 0.23 / 0.34, 33 of 146 | 0.38 / 0.25 / 0.31, 29 of 114 |
+    | new, one per clip | approach | 0.67 / 0.30 / 0.41, 42 of 141 | 0.41 / 0.33 / 0.37, 36 of 109 |
+    | new, rolling 1 s | extension | 0.36 / 0.28 / 0.32, 40 of 141 | 0.29 / 0.29 / 0.29, 32 of 109 |
+    | **new, rolling 1 s** | **approach** | **0.58 / 0.42 / 0.49, 59 of 141** | **0.53 / 0.43 / 0.48, 47 of 109** |
+
+    Totals differ because the selection fix changes which labels fall on Identity-uncertain frames. Windows 1, 2 and 4 s were tried; 1 s had the best F1 on the tuning pair both ways.
+  - **The approach rule now passes its adoption test** on held-out pairs, both ways (pooled; the test was written for single boxers). `extension_approach` on the old selection scored between the two (F1 0.26 and 0.25). Both adopted as defaults the same day (user decision, ADR 0002): `punch_rule = "approach"` with the green + white thresholds (0.3 / 0.8 / 4.0 / no elbow check), `body_scale_window_s = 1.0`. On this evidence the rolling Body scale helps the approach rule clearly and the extension rule hardly, which is why it looked useless on 2026-12-09.
+- **2026-12-22, trained model instead of Punch rules: not yet** ([research](research/trained-punch-model.md)). 108 of the 134 labels still missed have gaps in the pose readings around the Punch (61 mainly from Identity-uncertain frames), and only 22 have full readings that the rule rejects. Loose candidates reach 133 of 250 labels (0.53), so a filter model can't reach 0.7 recall. Revisit at about 1,000 scorable labels from 10 adult boxers in 5 recordings (a judgement, no source gives a number).
+- **2026-12-22, Identity-uncertain rule settled (grilled, user decisions).** Every policy was scored against all 435 labels, with poses computed on the frames the pipeline skips.
+  - **Overlap limit 0.3 -> 0.5** (`uncertain_iou`). Right Punches 109 -> 132 of 435, strict precision unchanged (red + red2 0.59, green + white 0.47). A looser test that also kept colour-unclear overlap frames reached 138; those frames stay excluded. Above 0.5 only wrong detections were added (0 of 5 right).
+  - **One boxer hidden: still excluded.** Keeping the visible one finds no Punches with the approach rule, which needs the Opponent. Falling back to arm extension found 9 more, not worth a second definition of a Punch.
+  - **Reports now show `strict R all`**: recall over every label, excluded ones too, so leaving out more frames can't look like progress. It went from 0.25 to 0.31 (red + red2) and 0.30 (green + white).
+  - **Punches in newly kept overlap frames count towards Habits.** Rates for white and red2 moved by 4 points at most in the looser test. Known risk: about 3 of 20 sampled overlap skeletons were tangled with the other boxer.
+- **2026-12-22, larger person detector (YOLOX-m): tested, not adopted (`det_model = "tiny"` stays).** Both clips were rerun from detection to features; same thresholds, no retuning. Adoption test, set before the run: both pairs find more of the 435 labels without losing precision. It fails for both pairs.
+
+  | | tiny: strict P / R / R all, found | m: strict P / R / R all, found |
+  |---|---|---|
+  | red + red2 | 0.59 / 0.46 / 0.31, 74 of 242 | 0.57 / 0.41 / 0.23, 56 of 242 |
+  | green + white | 0.48 / 0.47 / 0.30, 58 of 193 | 0.41 / 0.39 / 0.18, 34 of 193 |
+  | all four | 0.53 / 0.47 / 0.30, 132 of 435 | 0.50 / 0.40 / 0.21, 90 of 435 |
+
+  - **It didn't recover the missing boxers.** Of 136 labels where a boxer has no selected box with tiny, 12 became usable with m; 84 of the 243 labels usable with tiny stopped being usable.
+  - **Most of the new losses come after detection.** On `sparring_2`, where tiny had both boxers and m lost one, 659 of 850 lost boxes were detected and tracked but not selected. The two boxers' boxes also overlap more with m (IoU > 0.3 on 17% of shared frames vs 6%), so more frames are excluded as Identity-uncertain.
+  - **Limit of the test:** the selection rules were chosen on tiny's boxes, so this shows m is worse as a drop-in, not that it detects people worse. Retuning selection for m needs new hand-marked frames, and detection is about 7x slower.
+  - The start frame moved from 2400 to 2183 (`boxing_clip1`) and from 99 to 98 (`sparring_2`). On `boxing_clip1`, tiny from 2183 keeps nearly the same labels usable, so the start doesn't explain that clip's drop.
+- **2026-12-22, "the glove itself moved" check: tested on saved poses, not built.** 115 of the 247 detections don't match a label with the right hand: 48 with nothing labelled near, 35 while the other boxer punched, 22 with an own label 0.25-0.5 s away, 10 wrong hand (current pipeline, before the check). Three measures, fixed in advance, each taken between a Punch's start and peak relative to the boxer's own shoulder centre with the target held still: Approach made by the glove itself ("own"), its share of the Approach, its closing speed.
+  - Pass test, set before measuring: on both held-out pairs strict precision +0.05, F1 up, and at most 1 in 20 right Punches lost. **All three pass on precision and F1 and fail on lost Punches.** Existing thresholds unchanged:
+
+    | held out | now: P / R / F1, right | own | share | speed |
+    |---|---|---|---|---|
+    | red + red2 | 0.59 / 0.46 / 0.516, 74 | 0.68 / 0.43 / 0.527, 69 (>= 0.3) | 0.64 / 0.43 / 0.519, 70 (>= 0.3) | 0.67 / 0.43 / 0.528, 70 (>= 3) |
+    | green + white | 0.48 / 0.47 / 0.475, 58 | 0.68 / 0.40 / 0.503, 49 (>= 0.4) | 0.58 / 0.43 / 0.493, 53 (>= 0.4) | 0.60 / 0.41 / 0.483, 50 (>= 4) |
+
+  - Retuning the approach thresholds together with "own" doesn't rescue it: 68 and 48 right, F1 0.515 and 0.500, against 71 and 55 right, F1 0.522 and 0.482, when retuned without it. Both retunings without it pick `punch_min_approach` 0.4 instead of 0.3 (not adopted).
+  - At "own" >= 0.3 on all four boxers: 52 of 115 false detections go, and 10 of 132 right ones (P 0.53 -> 0.66, R 0.47 -> 0.43). 0.3 was chosen on green + white, so only the red + red2 part is held out.
+  - **False Punches hardly move the pooled Habit rates.** Return drop: 63 of 123 (51%) on right Punches, 51 of 105 (49%) on false ones. Opposite drop: 45 of 121 (37%) vs 42 of 111 (38%). With "own" >= 0.3 the pooled rates move by 2 points at most, so the check wouldn't change what the report says.
+  - **Open question:** near-equal rates on right and false Punches suggest the Habits may be measuring where the hands usually are, not what a Punch does to them. Check next: the Guard down threshold (set with the old Body scale), and each Habit's rate at moments with no Punch.
+- **2026-12-22, can the Habit numbers be trusted? Partly: the threshold holds, but the rates need a baseline.** Only right Punches used (detected and matching a label by hand). Baseline = the same Habit windows placed at moments of the same boxer within 20 s, at least 1 s from any label or detection of that boxer.
+
+  | Habit | boxer (n) | after / during a Punch | baseline | difference, 95% CI |
+  |---|---|---|---|---|
+  | Return drop | green (14) | 100% | 79% | +21 [+13, +29] |
+  | | red (5) | 60% | 87% | -27 [-69, +10] |
+  | | white (38) | 50% | 31% | +19 [+5, +34] |
+  | | red2 (66) | 41% | 32% | +9 [-2, +21] |
+  | | **pooled (123)** | **51%** | **39%** | **+12 [+4, +20]** |
+  | Opposite drop | green (14) | 71% | 68% | +3 [-22, +25] |
+  | | red (5) | 60% | 69% | -9 [-40, +22] |
+  | | white (38) | 47% | 26% | +21 [+7, +35] |
+  | | red2 (64) | 22% | 30% | -8 [-18, +3] |
+  | | **pooled (121)** | **37%** | **35%** | **+2 [-6, +10]** |
+
+  - **A rate alone mostly shows how a boxer usually holds their hands.** Green would pass the Flag's strength gate on Return drop with enough Punches, though their hand is down 79% of the time anyway. The pooled conclusions are the same with the threshold at 0.5, 0.6 or 0.8. The intervals resample Punches only, so they are somewhat too narrow.
+  - **`guard_below_nose = 0.7` stays.** 128 new crops from all four boxers, sampled evenly over wrist heights, away from labels, judged glove up/down before seeing the heights (by Claude, not a coach). On the 91 that could be judged: balanced accuracy 0.88 at 0.7, 0.89 at 0.6; the best value over resamples is 0.60-0.70. Fitting on one pair picks 0.6 (green + white) or 0.7 (red + red2); 0.7 scores 0.91 and 0.85 on the pairs held out.
+  - **Hidden hands are a separate problem.** 37 crops couldn't be judged, mostly because the hand was behind the body or the wrist point was off the glove: white 16 of 32, red2 11, red 9, green 1. The pose model still gives those wrists a position, and 20 of the 37 count as Guard down. The sample is even over heights, so these aren't shares of the clip.
+  - Seen in passing: at about 3:56 in `sparring_2` a bystander is selected as white.
+  - **Proposed, needs a decision:** report each Habit next to its baseline, and Flag it only when the rate is also clearly above the baseline.
+- **2026-12-22, Usual rate built (user decision, [ADR 0003](adr/0003-flags-need-a-rise-over-the-usual-rate.md)).** `src/usual.py` repeats each Habit's check at quiet moments: same round, within 20 s of the Punch, at least 1 s from any detected Punch of that boxer. `07_stats.json` has `usual` per hand and Habit (Usual rate, rise, 95% CI). New Flag status `not_above_usual`; the rate >= 0.5 gate stays.
+  - Reports rebuilt from saved stages for both clips: still 0 Flags. All detections count here, right or wrong, as in a real report:
+
+    | Subject | Habit, hand | on Punches (n) | usually | rise, 95% CI | status |
+    |---|---|---|---|---|---|
+    | green | Return drop, lead | 100% (17) | 81% | +19 [+13, +28] | insufficient_evidence |
+    | white | Return drop, lead | 51% (55) | 36% | +15 [+1, +28] | not_flagged (lower bound 0.38) |
+    | white | Return drop, rear | 39% (36) | 30% | +9 [-9, +27] | insufficient_visibility |
+    | white | Opposite drop, rear Punches | 63% (41) | 35% | +28 [+15, +41] | insufficient_visibility |
+    | white | Opposite drop, lead Punches | 28% (53) | 29% | -1 [-22, +18] | insufficient_visibility |
+
+  - **Missed Punches leak into the Usual rate.** Also removing moments near labelled Punches moves it by up to about 4 points. That is enough to change one borderline case: red2's right-hand Return drop is a clear rise as reported (+19 [+2, +33]) and not after cleaning (+15 [-4, +30]).
+  - Not covered: hidden hands still get a guessed wrist position, and that counts on Punches and in the Usual rate alike.
+- **2026-12-22, hidden hands masked and read from the shoulder (user idea, [ADR 0004](adr/0004-hidden-hands-are-masked-and-the-shoulder-shows-the-punch.md)); both clips fully rerun.**
+  - **Finding a Hidden hand:** back to the camera and the wrist inside the torso (`hand_hidden`). Pose confidence can't tell. On 116 crops it was chosen on: 17 of 25 hidden or misplaced wrists found, 2 of 91 in view masked. On 69 fresh crops, judged without seeing the rule's answer (3 couldn't be judged): 29 of 32 masked wrists were right, 2 of 34 others were missed. Judged by Claude, not a coach.
+  - **Does the shoulder show a Punch?** How far the punching shoulder gets ahead of the other one separates labelled Punches from quiet moments with AUC 0.89, and the punching hand from the other with 0.82.
+  - **Punch rule:** if the hand is hidden at some point of the movement, a shoulder turn of >= 0.4 Body scales, out and back, counts. Each pair on its own also picks 0.4 for this form of the rule. The form itself (hidden at some point, not at the peak) was chosen on all four boxers, so these gains aren't fully held out:
+
+    | strict P / R / R all, right of detections | before | now |
+    |---|---|---|
+    | green + white | 0.48 / 0.47 / 0.30, 58 of 121 | 0.52 / 0.49 / 0.31, 60 of 116 |
+    | red + red2 | 0.59 / 0.46 / 0.31, 74 of 126 | 0.60 / 0.49 / 0.33, 79 of 132 |
+    | all four | 0.53 / 0.47 / 0.30, 132 of 247 | 0.56 / 0.49 / 0.32, 139 of 248 |
+
+    By evidence: glove 124 of 213 right, shoulder 15 of 35. As a filter on every Punch, the shoulder turn fails the same test as the "glove moved" check (loses too many right ones).
+  - **Usual rate:** moments near a shoulder turn >= 0.5 (either hand) no longer count as quiet. The largest error from missed Punches (against labels, per boxer and hand with >= 10 Punches) fell from about 4 points to 2; most of that comes from masking hidden hands (2.7 without the turn check). Punches with little shoulder turn or no pose still slip in.
+  - **Effect on Habits:** guessed wrists inflated Guard down. white's Return drop, lead: 51% vs usually 36% before, 34% vs 21% now, rise +13 [-1, +28], no longer clear. white's visibility is 42% / 48% (was 56% / 60%), so no Flag is possible for white on this clip.
+  - **Bystander at 3:56 fixed:** `min_height`, a candidate must be at least half as tall as the tallest prominent box. 15 boxes changed in `sparring_2`, none in `boxing_clip1`; the 100 hand-marked frames score the same.

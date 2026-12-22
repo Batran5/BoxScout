@@ -21,12 +21,16 @@ _Avoid_: Guard side, footing
 ### Actions
 
 **Punch**:
-A thrown attempt: one arm extends towards the Opponent and comes back, whether or not it lands.
+A thrown attempt: one glove closes on the Opponent's head or torso and moves off again, whether or not it lands. When the hand is hidden, the punching shoulder swinging towards the Opponent and back stands in for the glove.
 _Avoid_: Strike, hit, shot (these suggest it connected)
 
 **Approach**:
 How much closer a glove gets to the Opponent (their head or torso, whichever it ends nearer) during a Punch, measured in Body scales.
 _Avoid_: Closing distance (clashes with Distance), reach
+
+**Hidden hand**:
+A hand behind the boxer's own body, so nobody can see where it is. It has no position, is never Guard down, and doesn't count as visible.
+_Avoid_: Missing hand, occluded wrist
 
 **Lead hand / Rear hand**:
 The hand on the forward / back side according to the boxer's Stance. Always derived from left/right plus Stance.
@@ -50,8 +54,12 @@ _Avoid_: Hand drop (ambiguous), open guard
 A yes/no behaviour checked on every Punch (e.g. Return drop), reported as a rate with its count and confidence interval.
 _Avoid_: Tendency, flaw, mistake
 
+**Usual rate**:
+How often the same check says yes for that boxer and hand at nearby moments when they aren't punching. A Habit's rate only means something next to it: a hand that is always low is not a habit of the Punch.
+_Avoid_: Baseline, normal rate, control
+
 **Flag**:
-A Habit judged to happen on most of the Subject's Punches, with enough Punches across all rounds combined to be confident.
+A Habit judged to happen on most of the Subject's Punches, and clearly more often than its Usual rate, with enough Punches across all rounds combined to be confident.
 _Avoid_: Alert, warning, issue
 
 **Evidence clip**:
@@ -59,15 +67,15 @@ A short excerpt around one instance of a flagged Habit, so a coach can check the
 _Avoid_: Highlight, replay
 
 **Body scale**:
-One fixed size for each boxer in each clip (their typical upright torso length), used as the unit for distances and heights. For a moving camera it can instead be taken over a rolling window (`body_scale_window_s`), off by default.
+A boxer's typical upright torso length around that moment of the clip, used as the unit for distances and heights. It follows the boxer's size on screen as the camera moves or cuts.
 _Avoid_: Torso units per frame, pixels
 
 **Visibility coverage**:
-For one hand of one boxer, the share of frames where that arm's shoulder, elbow and wrist are all confidently seen. It is reported over every frame in the rounds, and over identity-certain frames only.
+For one hand of one boxer, the share of frames where that arm's shoulder, elbow and wrist are all confidently seen. It is reported (a Hidden hand isn't seen) over every frame in the rounds, and over identity-certain frames only.
 _Avoid_: Detection rate, confidence
 
 **Identity-uncertain frame**:
-A frame where the Subject and Opponent overlap so much that they could be swapped. It is excluded from all findings.
+A frame where BoxScout can't rely on knowing which boxer is which: the two overlap heavily, one of them is hidden, or their colours don't tell them apart. It is excluded from all findings.
 _Avoid_: Clinch frame (a clinch is the cause, not the definition)
 
 **Appearance profile**:

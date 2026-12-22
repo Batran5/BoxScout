@@ -11,6 +11,8 @@ Per boxer, per hand, per frame:
   guard_h    wrist height above the nose (positive = above), for the continuous guard measure
   above_hips wrist height above the hip centre (positive = above); a Punch can't end far below them
   target_d   wrist distance to the Opponent's nose or torso centre, whichever is nearer (for Approach)
+  lead       how far this shoulder is ahead of the other one, towards the Opponent in the image
+  hidden     the hand is behind the boxer's own body (src/keypoints.py): its wrist is masked
 Per boxer, per frame: facing (+1 opponent is to the right in the image, -1 left), from box centres,
 and tilt_deg, the torso's angle from vertical (Guard down is left unset past cfg.event_max_tilt_deg).
 Per frame: distance between hip centres, divided by the mean of the two Body scales.
@@ -111,6 +113,10 @@ def build_features(pose_records: list[dict], boxer_frames: list[dict], scales: d
             targets = _targets(kp[other])
             for h in HANDS:
                 s, w = k[IDX[f"{h}_shoulder"]], k[IDX[f"{h}_wrist"]]
+                o = k[IDX["right_shoulder" if h == "left" else "left_shoulder"]]
+                row[ident][h]["lead"] = (round(float(facing * (s[0] - o[0]) / scale), 4)
+                                         if facing is not None and _ok(s) and _ok(o) else None)
+                row[ident][h]["hidden"] = h in rec[ident].get("hidden", ())
                 row[ident][h]["dx"] = round(float((w[0] - s[0]) / scale), 4) if _ok(s) and _ok(w) else None
                 row[ident][h]["above_hips"] = round(float((hip[1] - w[1]) / scale), 4) if hip is not None and _ok(w) else None
                 row[ident][h]["target_d"] = (round(float(min(np.linalg.norm(w - t) for t in targets) / scale), 4)
@@ -128,7 +134,7 @@ def hand_series(features: list[dict], ident: str, hand: str) -> dict[str, np.nda
     NaN where the pose is missing, identity-uncertain, or unreliable (torso far off Body scale, e.g. the
     boxer is down or bent double): extension and guard height mean nothing there."""
     n = len(features)
-    keys = ("ext", "elbow_deg", "guard_down", "guard_h", "dx", "above_hips", "target_d")
+    keys = ("ext", "elbow_deg", "guard_down", "guard_h", "dx", "above_hips", "target_d", "lead", "hidden")
     s = {k: np.full(n, np.nan) for k in keys}
     s["facing"] = np.full(n, np.nan)
     s["tilt"] = np.full(n, np.nan)

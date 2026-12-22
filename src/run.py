@@ -44,7 +44,7 @@ EVENTS = "06_events.json"
 EVENTS_VIDEO = "06_events.mp4"
 STATS = "07_stats.json"
 EVIDENCE_DIR = "evidence"
-REPORT_PARAMS = ("flag_", "stats_", "evidence_")
+REPORT_PARAMS = ("flag_", "stats_", "evidence_", "usual_")
 EVENT_PARAMS = ("punch_", "event_", "guard_", "habit_", "return_")
 
 
@@ -245,7 +245,8 @@ def stage_pose(art: ClipArtifacts, meta: dict, boxers: dict, cfg: Config, device
     key = {"model": cfg.pose_model, "kpt_thr": cfg.pose_kpt_thr, "seeds": boxers["seeds"],
            "seed_frame": boxers["seed_frame"],
            "body": {k: getattr(cfg, k) for k in ("upright_max_tilt_deg", "body_scale_min_frames",
-                                                  "body_scale_window_s", "torso_tolerance")}}
+                                                  "body_scale_window_s", "torso_tolerance")},
+           "hidden": {k: v for k, v in cfg.to_dict().items() if k.startswith("hidden_")}}
     if not force and art.exists(POSES, POSE_SUMMARY, POSE_VIDEO):
         cached = art.read_json(POSE_SUMMARY)
         if cached.get("cache_key") == key:
@@ -367,7 +368,9 @@ def stage_report(art: ClipArtifacts, meta: dict, events: dict, pose_summary: dic
             p = h["pooled"]
             rate = "-" if p["rate"] is None else f"{p['rate']:.0%} [{p['ci95'][0]:.0%}, {p['ci95'][1]:.0%}]"
             role = f" ({h['role']})" if h["role"] else ""
-            print(f"[report] subject {habit} {hand}{role}: {p['yes']}/{p['n']} = {rate} -> {h['status']}: {h['reason']}")
+            usual = "unknown" if h["usual"]["rate"] is None else f"{h['usual']['rate']:.0%}"
+            print(f"[report] subject {habit} {hand}{role}: {p['yes']}/{p['n']} = {rate}, usually {usual} "
+                  f"-> {h['status']}: {h['reason']}")
     print(f"[report] {len(stats['flags'])} Flags, {n_clips} Evidence clips -> {art.path(STATS)}")
     return stats, True
 

@@ -15,14 +15,15 @@ and when they separate the track may come out on the wrong person. So:
 3. **Labelling.** Start at the frame where the seed segments are, and walk forwards, then
    backwards from there. A free identity takes the active, unlabelled segment
    with the closest appearance, as long as it's close enough in colour, close enough to where the
-   identity was last seen, a similar size to it (fixed camera), and close to the other boxer (boxers stay engaged; bystanders don't).
+   identity was last seen, a similar size to it (fixed camera), large next to the largest person in frame
+   (people at ringside are smaller), and close to the other boxer (boxers stay engaged; bystanders don't).
    Once labelled, a segment keeps its label until it ends, unless the two identities drift apart
    for longer than a boxer would (then the more recent label was a look-alike bystander, and is
    withdrawn). Position only breaks near-ties.
    Segments that are never clearly apart from someone (pure overlap) only have a mixed colour
    reading, so they can be followed but never get a permanent label.
 4. **Identity-uncertain frames.** Flagged so later stages leave them out:
-   - the two identities' boxes overlap a lot (a little overlap is normal at sparring range);
+   - the two identities' boxes overlap a lot (overlap is normal when Punches land);
    - one boxer is invisible while the other is visible (with a fixed camera that almost always
      means hidden behind, or merged into one box with, the other);
    - the colour reading can't tell the two apart (within the tie margin).
@@ -54,7 +55,8 @@ class SelectParams:
     clean_iou: float = 0.02  # a frame is a clean colour reading only if its box overlaps nobody beyond this
                              # (a half-tangled box's colour band contains part of the other boxer)
     cut_width_jump: float = 0.35  # relative width change frame-to-frame that signals a merge/split
-    max_app_dist: float = 0.42  # Bhattacharyya distance above which a segment isn't this boxer
+    max_app_dist: float = 0.5  # Bhattacharyya distance above which a segment isn't this boxer. 0.42 lost boxers
+                               # seen from another side after a cut; safe only together with `prominence`
     tie_margin: float = 0.05  # appearance distances closer than this count as a tie; position decides
     gate_base: float = 0.5  # a new segment may start this many box heights from the last position...
     gate_per_s: float = 2.0  # ...plus this many box heights per second the identity was missing...
@@ -64,8 +66,14 @@ class SelectParams:
     size_ratio: float = 1.6  # candidate box diagonal must be within 1/x..x of the identity's typical
                              # diagonal (fixed camera: a background bystander is much smaller; the
                              # diagonal barely changes when a boxer crouches, unlike the height)
+    prominence: float = 0.4  # a candidate must be large next to the largest box in frame: at least this share
+                             # of its area, now and over its segment (boxers >= 0.4 on 99% of hand-marked
+                             # sparring_2 boxes; 95% of bystanders < 0.32)
+    min_height: float = 0.5  # and at least this share of the tallest prominent box's height (someone leaning
+                             # through the ropes makes a wide, low box with enough area)
     size_memory_s: float = 2.0  # "typical" = median diagonal over this much recent history
-    uncertain_iou: float = 0.3  # Subject/Opponent boxes overlapping this much -> identity-uncertain
+    uncertain_iou: float = 0.5  # Subject/Opponent boxes overlapping this much -> identity-uncertain (0.3 lost
+                                # Punches thrown at close range; above 0.5 skeletons get mixed up)
     hidden_s: float = 10.0  # a boxer missing while the other is visible, and seen within this long
                            # (before or after), is taken to be hidden behind / merged with them
     similar_dist: float = 0.15  # profiles closer than this -> similar_appearance warning
@@ -111,6 +119,7 @@ class Segment:
     track_id: int
     frames: list[int] = field(default_factory=list)
     boxes: list[list[float]] = field(default_factory=list)
+    rel_area: list[float] = field(default_factory=list)  # box area / the largest box area in that frame
     clean: list[bool] = field(default_factory=list)  # not overlapping anyone: safe for appearance
     hist: np.ndarray | None = None  # mean histogram over clean frames (all frames if none clean)
     label: str | None = None
@@ -144,6 +153,7 @@ def build_segments(track_frames: list[list[dict]], p: SelectParams) -> tuple[lis
         overlapping = iou.max(axis=1) > p.cut_iou if len(tracks) else np.zeros(0, bool)
         touching = iou.max(axis=1) > p.clean_iou if len(tracks) else np.zeros(0, bool)
         mapping = {}
+        largest = max((_area(t["box"]) for t in tracks), default=1.0)
         for k, t in enumerate(tracks):
             tid, box = t["id"], t["box"]
             cut = tid not in open_seg or prev_frame.get(tid) != f - 1
@@ -158,6 +168,7 @@ def build_segments(track_frames: list[list[dict]], p: SelectParams) -> tuple[lis
             s = segments[open_seg[tid]]
             s.frames.append(f)
             s.boxes.append(box)
+            s.rel_area.append(_area(box) / max(largest, 1.0))
             s.clean.append(not touching[k])
             prev_box[tid], prev_frame[tid] = box, f
             mapping[tid] = open_seg[tid]
@@ -237,6 +248,14 @@ def _center(b) -> np.ndarray:
     return np.array([(b[0] + b[2]) / 2, (b[1] + b[3]) / 2])
 
 
+def _area(b) -> float:
+    return (b[2] - b[0]) * (b[3] - b[1])
+
+
+def _height(b) -> float:
+    return b[3] - b[1]
+
+
 def _diag(b) -> float:
     return float(np.hypot(b[2] - b[0], b[3] - b[1]))
 
@@ -311,6 +330,13 @@ def _label_pass(order: list[int], segments: list[Segment], per_frame: list[dict[
         taken = {current[i] for i in IDENTITIES if current[i] is not None}
         cands = [s for s in active if s not in taken and segments[s].label is None and segments[s].hist is not None]
         cands_for = {i: [s for s in cands if i not in segments[s].banned] for i in IDENTITIES}
+        if free and cands:
+            largest = max(_area(segments[s].box_at(f)) for s in active)
+            cands = [s for s in cands if _area(segments[s].box_at(f)) >= p.prominence * largest
+                     and np.median(segments[s].rel_area) >= p.prominence]
+            tallest = max((_height(b) for b in (segments[s].box_at(f) for s in active)
+                           if _area(b) >= p.prominence * largest), default=0.0)
+            cands = [s for s in cands if _height(segments[s].box_at(f)) >= p.min_height * tallest]
         if free and cands:
             cost = np.full((len(free), len(cands)), big)
             for a, ident in enumerate(free):

@@ -39,19 +39,20 @@ class Config:
     pose_kpt_thr: float = 0.3  # keypoints below this confidence are masked (NaN), never filled in
     upright_max_tilt_deg: float = 30.0  # torso within this of vertical counts as upright for Body scale
     body_scale_min_frames: int = 20  # fewer upright frames than this -> Body scale from all frames + warning
-    body_scale_window_s: float = 0.0  # > 0: rolling Body scale, median upright torso within this window (for a
-                                      # moving camera: 0.8-1.8x drift seen on boxing_clip1). Off by default: at 4 s
-                                      # it cut unreliable frames 1326 -> 75 but found no more labelled Punches and
-                                      # added false ones (strict P green 0.60 -> 0.45, red 0.29 -> 0.14)
+    body_scale_window_s: float = 1.0  # rolling Body scale: median upright torso within this window (0 = one per clip).
+                                      # Camera moves and cuts change a boxer's size 0.7-1.8x (ADR 0002)
     torso_tolerance: float = 0.35  # frame unreliable when its torso length is off Body scale by more than this
+
+    # A hand behind the boxer's own body: the model still guesses a wrist there, so it is masked (src/keypoints.py).
+    # Chosen on 116 hand-judged crops: finds 17 of 25 hidden or misplaced wrists, and masks 2 of 91 in view
+    hidden_min_back: float = 0.2  # back to the camera: shoulders this far apart, in torso lengths, right one on the right
+    hidden_max_side: float = 1.3  # and the wrist within this many torso half-widths of the torso's midline
 
     # Punch detection (src/events.py). Two rules (docs/plan-v0.md, 2026-12-09 grilling):
     #   "extension": the arm lengthens (shoulder-to-wrist distance, Body scales)
     #   "approach":  the glove closes on the Opponent's head or torso (Approach, Body scales)
     #   "extension_approach": the extension rule, keeping only Punches whose glove closes on the Opponent
-    punch_rule: str = "extension"  # approach failed its adoption test on boxing_clip1 (plan-v0 findings, 2026-12-09):
-    # more precise held out (green strict P 0.46 -> 0.82) but fewer labels matched both ways.
-    # extension_approach also failed it: held-out F1 up both ways (0.18 -> 0.24, 0.46 -> 0.51), matched labels not
+    punch_rule: str = "approach"  # ADR 0002
     # Extension = shoulder-to-wrist distance in Body scales.
     # Tune these on one boxer's Evaluation-set labels, report on another (python -m src.evaluate --tune).
     punch_min_peak_ext: float = 0.8  # arm must reach at least this far out (guard sits around 0.4-0.6)
@@ -65,11 +66,14 @@ class Config:
     punch_min_above_hips: float = -0.5  # wrist at the peak at least this high above the hip centre (Body scales):
     # body shots end near hip height (down to -0.3 seen), a hand on the floor / reach for the legs much lower (-0.74)
     # approach rule only (the timing, return, tilt, hips and refractory settings above are shared).
-    # Tuned on green (boxing_clip1), held out on red.
-    punch_min_approach: float = 0.2  # the glove gets at least this much nearer the target
+    # Tuned on green + white, held out on red + red2 (2026-12-22, 30 fps development numbers).
+    punch_min_approach: float = 0.3  # the glove gets at least this much nearer the target
     punch_max_target_d: float = 0.8  # and ends within this distance of it (99 = no limit)
     punch_min_approach_speed: float = 4.0  # closing speed, Body scales per second
     punch_approach_min_elbow_deg: float = 0.0  # elbow at the peak (0 = no check)
+    # Hidden hands: the glove can't be seen, so the shoulder has to show the Punch (approach rule only)
+    punch_hidden_min_turn: float = 0.4  # the punching shoulder swings this far ahead of the other and back (0 = off)
+    punch_hidden_gap_s: float = 0.25  # but not this close to a Punch already found by the same glove
     # extension_approach rule only: the extension settings above, then drop Punches that don't close on the Opponent.
     # Tuned on green (boxing_clip1); both boxers' tunings chose no Approach check, only the distance limit
     punch_filter_min_approach: float = 0.0  # Approach from the start to the peak (0 = no check)
@@ -88,6 +92,13 @@ class Config:
     flag_min_n: int = 30  # Punches with a known yes/no, per hand per Habit
     flag_min_lower: float = 0.5  # Wilson 95% lower bound of the yes rate
     flag_min_coverage: float = 0.6  # pooled Visibility coverage (over all frames) of each hand the Habit uses
+    # ... and a rate clearly above the boxer's Usual rate: the same check while not punching (src/usual.py)
+    usual_within_s: float = 20.0  # compare a Punch with quiet moments at most this far away, in the same round
+    usual_gap_s: float = 1.0  # quiet = at least this far from every detected Punch of that boxer
+    usual_min_turn: float = 0.5  # a shoulder turn this big may be a missed Punch, so it isn't quiet either (0 = off)
+    usual_step_s: float = 0.25  # try a moment this often
+    usual_min_windows: int = 10  # fewer known answers than this -> Usual rate unknown for that Punch
+    usual_block_s: float = 10.0  # Punches in the same block are resampled together for the rise's CI
     stats_block_s: float = 1.0  # block length of the bootstrap for means (frames are correlated)
     stats_n_boot: int = 1000
     evidence_pad_s: float = 1.5  # Evidence clip: this long before the Punch starts and after it ends

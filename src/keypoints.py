@@ -92,6 +92,24 @@ def arm_visible(k: np.ndarray, side: str) -> bool:
     return not np.isnan(k[list(ARM[side])]).any()
 
 
+def hand_hidden(k: np.ndarray, side: str, min_back: float, max_side: float) -> bool:
+    """Is this wrist a guess at a hand behind the boxer's own body?
+
+    The pose model places a hidden wrist somewhere inside the body, with normal confidence. So: the boxer's
+    back is to the camera (right shoulder to the image's right of the left one, by min_back torso lengths)
+    and the wrist is within max_side torso half-widths of the torso's midline."""
+    ls, rs, lh, rh = (k[IDX[n]] for n in ("left_shoulder", "right_shoulder", "left_hip", "right_hip"))
+    w = k[IDX[f"{side}_wrist"]]
+    torso = torso_length(k)
+    if np.isnan([*ls, *rs, *lh, *rh, *w]).any() or not torso or rs[0] - ls[0] <= min_back * torso:
+        return False
+    sh, hip = _mid(ls, rs), _mid(lh, rh)
+    t = (w[1] - sh[1]) / max(hip[1] - sh[1], 1e-3)
+    midline = sh[0] + t * (hip[0] - sh[0])
+    half_width = max(abs(ls[0] - rs[0]), abs(lh[0] - rh[0])) / 2
+    return bool(abs(w[0] - midline) < max_side * half_width)
+
+
 def coverage(poses: list[np.ndarray | None], certain: list[bool], frame_ids: list[int]) -> dict:
     """Per hand: share of frames where shoulder, elbow and wrist are all visible.
 

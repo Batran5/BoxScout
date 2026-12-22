@@ -10,4 +10,5 @@ v0 only supports footage that follows the Capture protocol: a fixed camera side-
 
 - Clips that break the protocol still run, but they get `protocol_warnings` and no Flags until the Evaluation set shows detection holds up under those conditions.
 - Broadcast support (cut detection, automatic referee removal, re-identification across shots) is v1 work, not a tweak to v0.
+- ADR 0003 adds a condition for Flags: a clear rise over the boxer's Usual rate.
 - Per-round numbers are descriptive trends only, and they never trigger a Flag on their own.

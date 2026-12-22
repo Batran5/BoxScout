@@ -1,7 +1,8 @@
 """07_stats.json and Evidence clips, from the events, features and pose summary.
 
 Per boxer and per punching hand, for each Habit: yes / no / unknown counts, the rate with a Wilson
-95% CI, pooled over all rounds and per round. The Subject's pooled numbers go through the Flag gate
+95% CI, pooled over all rounds and per round, and the pooled Usual rate (the same check while not
+punching, src/usual.py) with the rise above it. The Subject's pooled numbers go through the Flag gate
 (src/stats.py); the Opponent's are descriptive only (Flags are about the Subject).
 Also, descriptively: continuous guard height (wrist above the nose, in Body scales) as a mean with a
 block-bootstrap CI, and inter-boxer distance per round.
@@ -15,7 +16,8 @@ from pathlib import Path
 import numpy as np
 
 from src.features import HANDS, IDENTS, hand_series
-from src.stats import FLAGGED, block_bootstrap_mean, flag_status, habit_rate
+from src.stats import FLAGGED, block_bootstrap_mean, flag_status, habit_rate, rise_over_usual
+from src.usual import usual_rates
 from src.video import cut_clip
 
 HABITS = ("return_drop", "opposite_drop")
@@ -56,6 +58,8 @@ def build_stats(meta: dict, events: dict, features: list[dict], pose_summary: di
     for ident in IDENTS:
         punches = events["boxers"][ident]["punches"]
         cov = pose_summary["coverage"][ident]["pooled"]
+        series = {h: hand_series(features, ident, h) for h in HANDS}
+        usual = usual_rates(punches, series, rounds, fps, cfg)
         box = {"habits": {}, "guard_height": {}, "punches": {}}
         for hand in HANDS:
             mine = [p for p in punches if p["hand"] == hand]
@@ -65,19 +69,21 @@ def build_stats(meta: dict, events: dict, features: list[dict], pose_summary: di
                                                for r in rounds]}
             for habit in HABITS:
                 pooled = habit_rate([p[habit] for p in mine])
-                entry = {"role": role, "pooled": pooled,
+                usual_mine = [u for p, u in zip(punches, usual[habit]) if p["hand"] == hand]
+                rise = rise_over_usual([p[habit] for p in mine], usual_mine, [p["peak_s"] for p in mine], cfg)
+                entry = {"role": role, "pooled": pooled, "usual": rise,
                          "rounds": [{"round": r["round"],
                                      **habit_rate([p[habit] for p in mine if p["round"] == r["round"]])}
                                     for r in rounds]}
                 if ident == "subject":
                     coverage = min((cov[h]["of_frames"] for h in habit_hands(habit, hand)), default=None)
-                    status, reason = flag_status(pooled, coverage, warnings, cfg)
+                    status, reason = flag_status(pooled, rise, coverage, warnings, cfg)
                     entry.update({"coverage": coverage, "status": status, "reason": reason})
                     if status == FLAGGED:
-                        out["flags"].append({"habit": habit, "hand": hand, "role": role, **pooled,
+                        out["flags"].append({"habit": habit, "hand": hand, "role": role, **pooled, "usual": rise,
                                              "evidence": []})
                 box["habits"].setdefault(habit, {})[hand] = entry
-            g = hand_series(features, ident, hand)["guard_h"]
+            g = series[hand]["guard_h"]
             box["guard_height"][hand] = {
                 "pooled": block_bootstrap_mean(g, block, cfg.stats_n_boot),
                 "rounds": [{"round": r["round"],

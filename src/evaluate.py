@@ -11,7 +11,9 @@ A detection matches a label of the same boxer when their times are within --tol 
 closest first). Reported per boxer:
   precision / recall      matched regardless of hand ("found the Punch")
   strict P / R            hand must match too (Habits are per hand) - this is the M4 done-test (>= 0.7)
-Labels on identity-uncertain frames are left out (the pipeline makes no claims there) and counted.
+Labels on identity-uncertain frames are left out of those (the pipeline makes no claims there) and counted.
+  strict R all            strict recall over every label, excluded ones too, so leaving more frames out can't
+                          make recall look better
 
 --tune never edits config.py: it prints the best thresholds for the tuning boxer, and how the other
 boxers score with them, so you can decide (the Evaluation set is split by boxer, never by clip).
@@ -57,6 +59,7 @@ class Sequence:
     series: dict
     labels: list[tuple[int, str]]
     excluded: int
+    uncertain_labels: list[tuple[int, str]] = dataclasses.field(default_factory=list)  # the excluded ones
 
 
 def load_sequences(clips: list[Path], outputs: Path, labels_dir: Path) -> list[Sequence]:
@@ -77,8 +80,9 @@ def load_sequences(clips: list[Path], outputs: Path, labels_dir: Path) -> list[S
             found = True
             boxer, marks = load_labels_any(lp)
             keep = [(m.frame, m.hand) for m in marks if m.frame < len(feats) and not feats[m.frame]["uncertain"]]
+            dropped = [(m.frame, m.hand) for m in marks if m.frame >= len(feats) or feats[m.frame]["uncertain"]]
             seqs.append(Sequence(clip.stem, boxer, role, fps, {h: hand_series(feats, role, h) for h in HANDS},
-                                 keep, len(marks) - len(keep)))
+                                 keep, len(dropped), dropped))
         if not found:
             raise ValueError(f"no labels for {clip.stem} in {labels_dir} (make them with src.label)")
     return seqs
@@ -104,17 +108,21 @@ def score(seqs: list[Sequence], cfg: Config, tol_s: float = TOL_S) -> dict[str, 
         dets = sorted((p["peak"], h) for h in HANDS for p in punches_for(s.series[h], s.fps, cfg))
         pairs = match(dets, s.labels, tol_s * s.fps)
         a = acc.setdefault(s.boxer, {"detections": 0, "labels": 0, "matched": 0, "hand_ok": 0, "excluded": 0,
+                                     "hand_ok_all": 0,
                                      "clips": []})
         a["detections"] += len(dets)
         a["labels"] += len(s.labels)
         a["matched"] += len(pairs)
         a["hand_ok"] += sum(dets[i][1] == s.labels[j][1] for i, j in pairs)
         a["excluded"] += s.excluded
+        everything = s.labels + s.uncertain_labels
+        a["hand_ok_all"] += sum(dets[i][1] == everything[j][1] for i, j in match(dets, everything, tol_s * s.fps))
         a["clips"].append(f"{s.clip}:{s.role}")
     for a in acc.values():
         div = lambda x, y: round(x / y, 3) if y else None  # noqa: E731
         a.update(precision=div(a["matched"], a["detections"]), recall=div(a["matched"], a["labels"]),
-                 strict_precision=div(a["hand_ok"], a["detections"]), strict_recall=div(a["hand_ok"], a["labels"]))
+                 strict_precision=div(a["hand_ok"], a["detections"]), strict_recall=div(a["hand_ok"], a["labels"]),
+                 strict_recall_all=div(a["hand_ok_all"], a["labels"] + a["excluded"]))
     return acc
 
 
@@ -124,11 +132,12 @@ def f1(p, r) -> float:
 
 def pooled(scores: dict[str, dict], boxers: list[str]) -> dict:
     """Counts summed over a group of boxers, with precision/recall from the sums (each Punch weighs the same)."""
-    keys = ("detections", "labels", "matched", "hand_ok", "excluded")
+    keys = ("detections", "labels", "matched", "hand_ok", "excluded", "hand_ok_all")
     a = {k: sum(scores[b][k] for b in boxers if b in scores) for k in keys}
     div = lambda x, y: round(x / y, 3) if y else None  # noqa: E731
     a.update(precision=div(a["matched"], a["detections"]), recall=div(a["matched"], a["labels"]),
-             strict_precision=div(a["hand_ok"], a["detections"]), strict_recall=div(a["hand_ok"], a["labels"]))
+             strict_precision=div(a["hand_ok"], a["detections"]), strict_recall=div(a["hand_ok"], a["labels"]),
+             strict_recall_all=div(a["hand_ok_all"], a["labels"] + a["excluded"]))
     return a
 
 
@@ -157,9 +166,10 @@ def _print(scores: dict[str, dict], tuned_on: list[str] | None = None):
 
     def row(name, a, tag=""):
         print(f"{name:20} {a['labels']:6d} {a['detections']:5d}  {fmt(a['precision'])} {fmt(a['recall'])}  "
-              f"{fmt(a['strict_precision']):>8} {fmt(a['strict_recall']):>8}  {a['excluded']}{tag}")
+              f"{fmt(a['strict_precision']):>8} {fmt(a['strict_recall']):>8}  {a['excluded']:8d} "
+              f"{fmt(a['strict_recall_all']):>12}{tag}")
 
-    print(f"{'boxer':20} {'labels':>6} {'dets':>5}  {'P':>5} {'R':>5}  {'strict P':>8} {'strict R':>8}  excluded")
+    print(f"{'boxer':20} {'labels':>6} {'dets':>5}  {'P':>5} {'R':>5}  {'strict P':>8} {'strict R':>8}  excluded  strict R all")
     for b, a in sorted(scores.items()):
         row(b, a, "" if tuned_on is None else ("  (tuned on)" if b in tuned_on else "  (held out)"))
     if tuned_on is not None:
