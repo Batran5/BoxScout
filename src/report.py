@@ -49,7 +49,7 @@ def build_stats(meta: dict, events: dict, features: list[dict], pose_summary: di
     warnings = list(meta["protocol_warnings"])
     n = len(features)
     block = max(1, round(cfg.stats_block_s * fps))
-    out = {"stance": events.get("stance"), "protocol_warnings": warnings,
+    out = {"stance": events.get("stance"), "stances": events.get("stances"), "protocol_warnings": warnings,
            "gates": {"flag_min_n": cfg.flag_min_n, "flag_min_lower": cfg.flag_min_lower,
                      "flag_min_coverage": cfg.flag_min_coverage},
            "boxers": {}, "flags": []}

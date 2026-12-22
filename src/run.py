@@ -301,7 +301,7 @@ def event_params(cfg: Config) -> dict:
 
 
 def stage_events(art: ClipArtifacts, meta: dict, boxers: dict, pose_summary: dict, cfg: Config,
-                 stance: str | None, force: bool) -> tuple[dict, bool]:
+                 stance: dict, force: bool) -> tuple[dict, bool]:
     key = {"pose": pose_summary["cache_key"], "stance": stance, "params": event_params(cfg)}
     if not force and art.exists(FEATURES, EVENTS, EVENTS_VIDEO):
         cached = art.read_json(EVENTS)
@@ -317,7 +317,7 @@ def stage_events(art: ClipArtifacts, meta: dict, boxers: dict, pose_summary: dic
     events = find_events(features, fps, cfg, stance, meta["rounds"])
     events["params"] = event_params(cfg)
     events["warnings"] = list(meta["protocol_warnings"])
-    if stance is None:
+    if stance["subject"] is None:
         events["warnings"].append("no_stance: Lead/Rear hand not set (pass --stance orthodox|southpaw)")
     events["cache_key"] = key
 
@@ -381,6 +381,8 @@ def main(argv: list[str] | None = None) -> int:
                                  "(default: first moment both are visible and apart)")
     ap.add_argument("--stance", choices=("orthodox", "southpaw"),
                     help="the Subject's Stance, for Lead/Rear hand (orthodox = left hand leads)")
+    ap.add_argument("--opponent-stance", choices=("orthodox", "southpaw"),
+                    help="the Opponent's Stance (default: the same as --stance)")
     ap.add_argument("--rounds", help="e.g. 0:00-3:00,4:00-7:00 (default: whole clip is round 1)")
     ap.add_argument("--outputs", type=Path, default=Path("outputs"))
     ap.add_argument("--det", choices=sorted(DET_MODELS), default=Config.det_model,
@@ -410,7 +412,8 @@ def main(argv: list[str] | None = None) -> int:
         else:
             boxers, ran = stage_select(art, meta, tracks, args.subject, args.opponent, args.at, args.force or ran)
             pose_summary, ran = stage_pose(art, meta, boxers, cfg, args.device, args.force or ran)
-            events, ran = stage_events(art, meta, boxers, pose_summary, cfg, args.stance, args.force or ran)
+            stances = {"subject": args.stance, "opponent": args.opponent_stance or args.stance}
+            events, ran = stage_events(art, meta, boxers, pose_summary, cfg, stances, args.force or ran)
             stage_report(art, meta, events, pose_summary, cfg, args.force or ran)
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)

@@ -185,11 +185,13 @@ def _round_of(t: float, rounds: list[dict]) -> int | None:
     return None
 
 
-def find_events(features: list[dict], fps: float, cfg, stance: str | None, rounds: list[dict]) -> dict:
-    """05_features records -> the 06_events.json body: Punches with Habits for both boxers, plus counts."""
-    lead = lead_hand(stance)
-    out = {"stance": stance, "fps": fps, "boxers": {}}
+def find_events(features: list[dict], fps: float, cfg, stance: str | dict | None, rounds: list[dict]) -> dict:
+    """05_features records -> the 06_events.json body: Punches with Habits for both boxers, plus counts.
+    `stance` is one Stance for both boxers, or {"subject": .., "opponent": ..}."""
+    stances = dict(stance) if isinstance(stance, dict) else {i: stance for i in IDENTS}
+    out = {"stance": stances["subject"], "stances": stances, "fps": fps, "boxers": {}}
     for ident in IDENTS:
+        lead = lead_hand(stances[ident])
         series = {h: hand_series(features, ident, h) for h in HANDS}
         punches = []
         for hand in HANDS:

@@ -108,6 +108,21 @@ def test_southpaw_makes_the_left_hand_the_rear_hand():
     assert events_for(scripted(left=jab_angles), stance=None)[0]["role"] is None
 
 
+def test_each_boxer_has_their_own_stance():
+    """A southpaw Subject against an orthodox Opponent: the same left jab is rear for one, lead for the other."""
+    poses, boxers = records(scripted(left=jab_angles))
+    feats = build_features(poses, boxers, {"subject": SCALE, "opponent": SCALE}, CFG)
+    swapped = [{**r, "subject": r["opponent"], "opponent": r["subject"]} for r in feats]  # the Opponent jabs
+    rounds = [{"round": 1, "start_s": 0.0, "end_s": 999.0}]
+    stances = {"subject": "southpaw", "opponent": "orthodox"}
+    ev = find_events(feats, 60, CFG, stances, rounds)
+    assert ev["boxers"]["subject"]["punches"][0]["role"] == "rear" and ev["stances"] == stances
+    assert ev["stance"] == "southpaw"  # the Subject's, as before
+    assert find_events(swapped, 60, CFG, stances, rounds)["boxers"]["opponent"]["punches"][0]["role"] == "lead"
+    both = find_events(feats, 60, CFG, "orthodox", rounds)  # one Stance still means both boxers
+    assert both["stances"] == {"subject": "orthodox", "opponent": "orthodox"}
+
+
 def test_two_jabs_are_two_punches_and_both_hands_are_tracked():
     frames = scripted(n=160, left=lambda f: jab_angles(f, start=30) if f < 80 else jab_angles(f, start=100),
                       right=lambda f: jab_angles(f, start=60))
@@ -309,6 +324,9 @@ def test_cli_events_stage_writes_artifacts_and_reruns_on_stance(tmp_path, capsys
     run_main(base + ["--stance", "southpaw"])
     assert "[events] cached" not in capsys.readouterr().out
     assert art.read_json("06_events.json")["stance"] == "southpaw"
+    run_main(base + ["--stance", "southpaw", "--opponent-stance", "orthodox"])
+    assert "[events] cached" not in capsys.readouterr().out
+    assert art.read_json("06_events.json")["stances"] == {"subject": "southpaw", "opponent": "orthodox"}
 
 
 def test_unreliable_pose_frames_never_make_a_punch():

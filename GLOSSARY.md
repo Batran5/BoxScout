@@ -15,7 +15,7 @@ The other boxer in the clip, tracked only as context for the Subject (distance, 
 _Avoid_: Boxer B, sparring partner, enemy
 
 **Stance**:
-Which side a boxer leads with: orthodox (left foot and hand forward) or southpaw (right forward). It is given for each clip, never guessed.
+Which side a boxer leads with: orthodox (left foot and hand forward) or southpaw (right forward). It is given for each boxer in each clip, never guessed; the Subject and Opponent can differ.
 _Avoid_: Guard side, footing
 
 ### Actions
