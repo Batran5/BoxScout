@@ -3,7 +3,7 @@
 Terms in **bold** are defined in [GLOSSARY.md](../GLOSSARY.md). Scope decision: [ADR 0001](adr/0001-v0-gym-footage-single-subject.md).
 
 ## Goal
-One gym clip in → pose overlay video, a per-round + pooled habit stats JSON, and **Evidence clips** for each **Flag** out. Off-the-shelf models only, no training. Runs offline on CPU (GPU optional).
+One gym clip in → pose overlay video, a per-round + pooled habit stats JSON, and **Evidence clips** for each **Flag** out. Off-the-shelf models only, no training (since 2026-12-23 a small trained Punch model is an option, off by default: [ADR 0005](adr/0005-a-small-trained-model-is-an-option-for-punches.md)). Runs offline on CPU (GPU optional).
 
 ## Scope (v0)
 - Footage must follow the **Capture protocol**: fixed camera, side-on, whole ring in frame, ≥50 fps. Footage that breaks it still runs, but gets `protocol_warnings` and no Flags.
@@ -33,6 +33,7 @@ One gym clip in → pose overlay video, a per-round + pooled habit stats JSON, a
 6. **Habits for each Punch** (yes/no):
    - **Return drop**: the punching hand is **Guard down** (wrist more than 0.7 Body scales below the nose) for ≥ ~100 ms within 0.5 s after the Punch retracts.
    - **Opposite drop**: the other hand is Guard down during the Punch.
+   - Neither is checked for a hand that is low in the boxer's **Guard style** (`--guard`, ADR 0006).
    - Continuous guard height relative to the nose is reported too, as a mean with a CI.
 7. **Stats**:
    - Habit rates use a Wilson 95% CI. Means use a block bootstrap (1 s blocks).
@@ -55,18 +56,22 @@ src/
   detect.py  track.py  select_boxers.py  pose.py
   keypoints.py      # COCO-17 indices, Body scale, masking, coverage
   events.py         # Punch detection
+  guards.py         # Guard styles: which hands are low on purpose
   features.py       # Guard down, Return/Opposite drop, distance
   stats.py          # Wilson, bootstrap, pooling, Flag gating
   render.py         # overlays
   report.py         # stats JSON + Evidence clips
+  coach_report.py   # the coach's page (HTML) from the stats and events
+  punch_types.py    # the 7 Punch types and which one each named variant is
   label.py          # keyboard labeller for the Evaluation set
   evaluate.py       # precision/recall of Punch events vs labels
+  punch_model.py    # optional trained Punch model: python -m src.punch_model <clips> trains it
   eval_tracks.py    # boxes/identities vs true boxes
 tests/              # synthetic skeleton/track unit tests; one slow end-to-end smoke test
 data/labels/        # Evaluation set CSVs <clip>.<role>.csv: time_s, frame, boxer, role, hand (git-ignored with the rest of data/)
 ```
 
-Artifacts go in `outputs/<clip_stem>/`: `00_meta.json`, `01_detections.json`, `02_tracks.json/.mp4`, `03_boxers.json/.mp4`, `04_poses.jsonl` + `04_pose_summary.json` + `04_pose_overlay.mp4`, `05_features.jsonl`, `06_events.json` + `06_events.mp4` (the final overlay: identities, skeletons, Punches, Habits), `07_stats.json`, `evidence/<habit>_<hand>/<NN>.mp4`.
+Artifacts go in `outputs/<clip_stem>/`: `00_meta.json`, `01_detections.json`, `02_tracks.json/.mp4`, `03_boxers.json/.mp4`, `04_poses.jsonl` + `04_pose_summary.json` + `04_pose_overlay.mp4`, `05_features.jsonl`, `06_events.json` + `06_events.mp4` (the final overlay: identities, skeletons, Punches, Habits), `07_stats.json`, `evidence/<habit>_<hand>/<NN>.mp4`, `08_report.html` + `08_report.mp4` (the coach's page).
 
 ## Milestones
 - **M0 Scaffold**: finish `uv sync` (it was interrupted, so rtmlib isn't installed yet), CLI skeleton, video I/O. *Done when* `uv run python -m src.run clip.mp4` writes `00_meta.json` (including protocol warnings) plus a re-encoded copy of the clip.
@@ -78,7 +83,7 @@ Artifacts go in `outputs/<clip_stem>/`: `00_meta.json`, `01_detections.json`, `0
 - **M3 Pose**: skeleton overlay, Body scale, coverage. Deliverable #1. *Done* (2026-12-04): see Findings log.
 - **M3.5 Labeller**: `python -m src.label <clip> --role subject --boxer NAME`: L/R keys mark Punches, space pauses, ← steps back, output goes to CSV. Start building the Evaluation set (≥200 Punches, ≥2 Subjects). *Tool done* (2026-12-04); the Evaluation set itself still needs boxing footage (Harmony4D is MMA at 20 fps with few punches, so it can't be used for this).
 - **M4 Events + Habits**: tune thresholds on boxer 1 and report precision/recall on boxer 2. *Done when* both are ≥ 0.7 on the boxer the thresholds weren't tuned on (strict: the hand must match too). *Built* (2026-12-04): `05_features.jsonl`, `06_events.json`, `06_events.mp4`, `--stance`, `src.evaluate` with `--tune`. **Done-test not run yet: it needs Evaluation-set labels on boxing footage.** Deferred until ≥50 fps footage exists (see M6 status); 30 fps results count as development numbers only.
-- **M5 Report**: pooled stats, Flags, Evidence clips, warnings. Deliverable #2. *Built* (2026-12-09): `src/stats.py`, `src/report.py`, `report` stage writing `07_stats.json` and Evidence clips. Guard down recalibrated for gloves (2026-12-09). **Still not trustworthy on real footage until M4's done-test passes.**
+- **M5 Report**: pooled stats, Flags, Evidence clips, warnings. Deliverable #2. *Built* (2026-12-09): `src/stats.py`, `src/report.py`, `report` stage writing `07_stats.json` and Evidence clips. Guard down recalibrated for gloves (2026-12-09). Coach's page added (2026-12-23). **Still not trustworthy on real footage until M4's done-test passes.**
 - **M6 Grow the Evaluation set** (chosen 2026-12-09). Today it is one handheld 30 fps clip, about 45 usable labels and 2 boxers, too few to tell detector changes apart (2–3 matched Punches is noise). No public dataset fits (docs/research/sparring-datasets.md), so the footage is our own recordings, or BoxingStudio if the BoxMind authors share it.
   - **Footage:** adults only, with their consent. Filmed to the Capture protocol where possible: fixed camera, side-on, whole ring in frame, ≥50 fps (most phones do 60). One `data/clips/<name>.mp4` per session, never committed.
   - **Labelling:** `python -m src.label <clip> --role subject|opponent --boxer NAME` for both boxers in every clip. Use the same NAME for a boxer across clips, because the split is by boxer, and a different NAME for every different person (the second clip's red boxer is not boxing_clip1's red: call them `red2`). Quit the labeller even for a boxer who throws no Punches: the file then still records their name.
@@ -376,3 +381,49 @@ Artifacts go in `outputs/<clip_stem>/`: `00_meta.json`, `01_detections.json`, `0
   - **Usual rate:** moments near a shoulder turn >= 0.5 (either hand) no longer count as quiet. The largest error from missed Punches (against labels, per boxer and hand with >= 10 Punches) fell from about 4 points to 2; most of that comes from masking hidden hands (2.7 without the turn check). Punches with little shoulder turn or no pose still slip in.
   - **Effect on Habits:** guessed wrists inflated Guard down. white's Return drop, lead: 51% vs usually 36% before, 34% vs 21% now, rise +13 [-1, +28], no longer clear. white's visibility is 42% / 48% (was 56% / 60%), so no Flag is possible for white on this clip.
   - **Bystander at 3:56 fixed:** `min_height`, a candidate must be at least half as tall as the tallest prominent box. 15 boxes changed in `sparring_2`, none in `boxing_clip1`; the 100 hand-marked frames score the same.
+- **2026-12-23, small trained model combined with the Punch rule: clearly better on held-out boxers, unproven on a new clip. Tested on saved poses, not built.**
+  - **Label timing is not the problem:** the median gap between a detection and its label is 0 frames for red, white and red2 and -0.5 for green. No shift of all labels gains more than 3 Punches for any boxer.
+  - **Model:** one hidden layer (24 units, numpy), averaged over 6 trainings. Per hand and frame it reads 0.8 s of both boxers' movement (glove, elbow and shoulder against the Opponent, the other hand, the Opponent's gloves). Masked joints stay unknown, never filled in. Training varies scale, speed and missing joints. A Punch found by the rule adds a fixed bonus to the score.
+  - **Leak found and removed:** each held-out boxer's sparring partner is in the training pair. Hiding the tested third of both clips from training lowered the first version's F1 from 0.62 to 0.57. All numbers below hide it.
+  - Strict scores. Version and cut-off chosen on the training boxers only; intervals resample 20 s blocks:
+
+    | test | model P / R / F1, right of detections | rule P / R / F1 | F1 gain, 95% CI |
+    |---|---|---|---|
+    | held-out pairs, both ways (284 labels) | 0.69 / 0.63 / 0.66, 178 of 257 | 0.56 / 0.49 / 0.52, 139 of 248 | +0.135 [+0.08, +0.19] |
+    | trained on `sparring_2`, tested on `boxing_clip1` (49 labels) | 0.61 / 0.47 / 0.53, 23 of 38 | 0.57 / 0.47 / 0.52, 23 of 40 | +0.01 [-0.21, +0.18] |
+
+    Per boxer, held-out pairs (P / R): red2 0.71 / 0.72, green 0.80 / 0.67, white 0.75 / 0.51, red 0.36 / 0.47.
+  - **Limits:** about 12 versions were compared. The best one picked afterwards scores 0.73 / 0.62 on pairs and 0.63 / 0.63 on the new clip, which is optimistic. The rule's thresholds were tuned on green + white, so its bonus isn't fully held out there. These are 30 fps development numbers, so they can't pass M4.
+  - **Still missed (pairs):** 106 labels: 68 scored too low, 20 with no usable pose, 18 found with the wrong hand. Reaching 0.7 recall needs 21 more right Punches.
+  - **Needs a decision:** v0 was planned without training, and ADR 0002 makes the approach rule the default.
+- **2026-12-23, trained Punch model built as an option (user decision, [ADR 0005](adr/0005-a-small-trained-model-is-an-option-for-punches.md)); `punch_rule = "approach"` stays the default.** Train: `python -m src.punch_model <clips>`. Use: `src.run ... --punch-rule model`. Score: `src.evaluate <clips> --rule model --tune green,white` (trains on those, reports the others).
+  - **Two mistakes in the test version fixed:** the wrist-height inputs weren't resized with the others in training, and the Opponent's left and right joints didn't swap with the punching hand (found by a mirror test).
+  - Strict scores of the built version, trained boxers and tested moments kept apart, 95% intervals from 20 s blocks:
+
+    | test | model P / R / F1, right of detections | rule F1 | F1 gain |
+    |---|---|---|---|
+    | red + red2 held out (161 labels) | 0.71 / 0.66 / 0.69, 107 of 150 | 0.54 | +0.15 [+0.10, +0.20] |
+    | green + white held out (123) | 0.73 / 0.53 / 0.61, 65 of 89 | 0.50 | +0.11 [+0.04, +0.19] |
+    | **both, pooled (284)** | **0.72 / 0.61 / 0.66, 172 of 239** | **0.52** | **+0.14 [+0.09, +0.18]** |
+    | trained on `sparring_2`, tested on `boxing_clip1` (49) | 0.70 / 0.57 / 0.63, 28 of 40 | 0.52 | +0.11 [-0.03, +0.24] |
+
+  - **How stable is that?** Before the mirror fix the new-clip test gave 31 of 43 right, and the test version 23 of 38. Swings of this size are noise at 49 labels, so no version was picked by that score.
+  - **M4 is not met:** precision reaches 0.7 pooled, recall doesn't, and 30 fps clips can't pass it. The design was chosen while looking at these four boxers, so expect somewhat less on new ones.
+  - **Next evidence:** label a third clip of new adult boxers (30 fps is fine for this) and score the model on it before training on it. If it beats the rule there, make it the default.
+- **2026-12-23, coach's page built (M5), while M4 and M6 wait for footage at 50 fps or more.** `src/coach_report.py`; every run now ends by writing `08_report.html`, one offline file with a playable copy of the events overlay next to it.
+  - **What it shows:** Flags, each Habit next to its Usual rate with count and 95% range, a clickable timeline of the Subject's Punches, a round-by-round table and a list of all Punches. "Show these N" picks out the Punches behind a Habit's number.
+  - **It claims nothing new.** Each verdict is the Flag gate's status in plain words. It always says that BoxScout misses some Punches and marks some that weren't thrown, and why broken footage can't produce Flags.
+  - **The video needs ffmpeg** (OpenCV's mp4v files don't play in browsers). Without it the page is still written and says so. The video is remade only when the events change.
+  - **Checked** on both clips. In a browser on `sparring_2`: filtering, playback from a chosen Punch, phone width, dark mode. **Not checked:** a real Flag (no clip can produce one yet), and whether a coach understands the page.
+- **2026-12-23, Guard styles (user request, [ADR 0006](adr/0006-guard-style-is-given-and-exempts-low-hands.md)).** BoxScout called hands dropped that were low on purpose. `--guard` and `--opponent-guard` take `basic`, `high`, `cuban`, `peekaboo`, `lead-low` or `half-guard`; a hand the style carries low is no longer checked for drops.
+  - **How the four boxers carry their hands** (Guard down share while at least 1 s from a labelled Punch, left / right): green 68% / 52%, red 43% / 59%, white 11% / 19%, red2 23% / 17%. So this matters most on `boxing_clip1`.
+  - With no style given, the report asks about any hand that is Guard down 60% of the time or more, over all frames.
+  - **Green in `boxing_clip1` uses `lead-low`** (user, 2026-12-23): run that clip with `--guard lead-low`. That removed 17 of green's 30 drops (15 Return, 2 Opposite), all on the lead hand; the 13 left are on the rear hand. Same Punches as before.
+  - **Red is southpaw** (user, 2026-12-23): run that clip with `--opponent-stance southpaw`. Until now it was wrongly run as orthodox, which swapped red's lead and rear names; Punches and drops are the same.
+  - **Red in `boxing_clip1` uses `half-guard`** (user, 2026-12-23): add `--opponent-guard half-guard`. That removed 12 of red's 19 drops, all on the lead hand. Red also has both hands up 36% of the time and both low 37%, so one guard doesn't fit the whole clip.
+  - **Not decided:** the guards of white and red2 (the user or a coach has to say).
+  - **Sources:** federation manuals ([research](research/boxing-styles-and-punches.md)). They describe only the Lead hand as low by style, so a low rear hand is always checked. Guards with no professional source were left out.
+- **2026-12-23, Punch types in the labels (user request, [research](research/boxing-styles-and-punches.md)).** The labeller takes keys 1 to 7 (jab, rear straight, lead hook, rear hook, lead uppercut, rear uppercut, overhand) and `b` for a body Punch. On an existing label, a number adds the type; `n` jumps to the next label without one. Old label files load as before.
+  - `src.evaluate` prints how many of each type were found, once labels have types. That will show whether the misses are mostly hooks and uppercuts, as the scope above expects.
+  - **BoxScout doesn't detect the type, and its Punch scores haven't changed.** Fighting styles (out-boxer, swarmer, ...) are in the research file but have no setting, because they don't say where the hands belong.
+  - **Next:** add types to the 435 labels.

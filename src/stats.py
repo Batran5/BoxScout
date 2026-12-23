@@ -27,6 +27,7 @@ NOT_FLAGGED = "not_flagged"
 NOT_ABOVE_USUAL = "not_above_usual"
 NO_EVIDENCE = "insufficient_evidence"
 NO_VISIBILITY = "insufficient_visibility"
+BY_STYLE = "low_by_style"  # the hand is meant to be low in this boxer's Guard style: not checked
 
 
 def wilson(k: int, n: int, z: float = Z95) -> tuple[float, float] | None:

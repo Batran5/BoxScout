@@ -83,8 +83,8 @@ def test_csv_round_trip_and_resume(tmp_path):
     marks = [Mark(120, "right"), Mark(30, "left")]
     save_labels(p, marks, 60.0, "boxer_a", "subject")
     lines = p.read_text(encoding="utf-8").splitlines()
-    assert lines[0] == "time_s,frame,boxer,role,hand"
-    assert lines[1] == "0.500,30,boxer_a,subject,left"
+    assert lines[0] == "time_s,frame,boxer,role,hand,type,target"
+    assert lines[1] == "0.500,30,boxer_a,subject,left,,"
     assert load_labels(p, "boxer_a", "subject") == sorted(marks)
     assert load_labels(tmp_path / "missing.csv", "boxer_a", "subject") == []
 
@@ -92,7 +92,7 @@ def test_csv_round_trip_and_resume(tmp_path):
 def test_a_boxer_with_no_punches_keeps_their_name(tmp_path):
     p = tmp_path / "clip.opponent.csv"
     save_labels(p, [], 30.0, "red2", "opponent")
-    assert p.read_text(encoding="utf-8").splitlines() == ["time_s,frame,boxer,role,hand", ",,red2,opponent,"]
+    assert p.read_text(encoding="utf-8").splitlines() == ["time_s,frame,boxer,role,hand,type,target", ",,red2,opponent,,,"]
     assert label.load_labels_any(p) == ("red2", [])
     assert load_labels(p, "red2", "opponent") == []
     with pytest.raises(ValueError, match="red2"):
@@ -154,7 +154,7 @@ def test_cli_labels_a_clip_end_to_end(tmp_path, fake_window, capsys):
             "--outputs", str(tmp_path / "o")]
     assert label.main(argv) == 0
     rows = (labels / "spar.subject.csv").read_text(encoding="utf-8").splitlines()
-    assert rows[1:] == ["0.050,3,boxer_a,subject,left", "1.050,63,boxer_a,subject,right"]
+    assert rows[1:] == ["0.050,3,boxer_a,subject,left,,", "1.050,63,boxer_a,subject,right,,"]
     assert shown and shown[0].shape[1] == 480
 
     # resuming loads the two labels; a different boxer name on the same file is refused
@@ -168,3 +168,83 @@ def test_cli_rejects_commas_in_boxer_name(tmp_path):
     clip = two_boxer_clip(tmp_path / "c.mp4", frames=5)
     with pytest.raises(SystemExit):
         label.main([str(clip), "--role", "subject", "--boxer", "a,b"])
+
+
+# --- Punch types ---
+
+def test_number_keys_mark_the_hand_for_the_stance():
+    for stance, lead, rear in (("orthodox", "left", "right"), ("southpaw", "right", "left")):
+        s = session(stance=stance)
+        for i, cmd in enumerate(KEYMAP[ord(str(n))] for n in range(1, 8)):
+            s.frame = 10 + 40 * i
+            run(s, cmd)
+        assert [m.hand for m in s.marks] == [lead, rear, lead, rear, lead, rear, rear]
+        assert [m.type for m in s.marks] == ["jab", "rear_straight", "lead_hook", "rear_hook", "lead_uppercut", "rear_uppercut", "overhand"]
+
+
+def test_a_number_gives_an_old_mark_its_type_instead_of_adding_one():
+    s = session(stance="orthodox", marks=[Mark(100, "left"), Mark(200, "right")])
+    run(s, "next_untyped")
+    assert s.frame == 100
+    s.frame = 105  # close is enough
+    run(s, "jab")
+    assert s.marks == [Mark(100, "left", "jab"), Mark(200, "right")]
+    s.frame = 100
+    run(s, "lead_hook")  # on the mark itself: corrects the type
+    assert s.marks[0] == Mark(100, "left", "lead_hook")
+    s.frame = 110
+    run(s, "jab")  # a typed Punch nearby is another Punch: a fast double jab gives two marks
+    assert s.marks[:2] == [Mark(100, "left", "lead_hook"), Mark(110, "left", "jab")]
+    run(s, "undo", "undo", "undo")
+    assert s.marks == [Mark(100, "left"), Mark(200, "right")]
+
+
+def test_next_untyped_wraps_and_says_when_done():
+    s = session(stance="orthodox", marks=[Mark(10, "left"), Mark(50, "left", "jab")])
+    s.frame = 60
+    run(s, "next_untyped")
+    assert s.frame == 10
+    run(s, "jab", "next_untyped")
+    assert s.message == "every Punch has a type"
+
+
+def test_body_is_toggled_and_numbers_need_a_stance():
+    s = session(marks=[Mark(10, "left")])
+    s.frame = 12
+    run(s, "body")
+    assert s.marks == [Mark(10, "left", "", "body")]
+    run(s, "body")
+    assert s.marks == [Mark(10, "left")]
+    run(s, "jab")
+    assert s.marks == [Mark(10, "left")] and "--stance" in s.message
+
+
+def test_types_are_saved_and_older_files_still_load(tmp_path):
+    p = tmp_path / "a.csv"
+    marks = [Mark(3, "left", "jab"), Mark(9, "right", "rear_hook", "body"), Mark(20, "left")]
+    save_labels(p, marks, 30.0, "a", "subject")
+    assert load_labels(p, "a", "subject") == marks
+    p.write_text("time_s,frame,boxer,role,hand\n0.1,3,a,subject,left\n", encoding="utf-8")
+    assert load_labels(p, "a", "subject") == [Mark(3, "left")]
+    p.write_text("time_s,frame,boxer,role,hand,type,target\n0.1,3,a,subject,left,kick,\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="kick"):
+        load_labels(p, "a", "subject")
+
+
+def test_the_stance_given_to_the_pipeline_is_reused(tmp_path):
+    p = tmp_path / "06_events.json"
+    assert label._saved_stance(p, "subject") is None
+    p.write_text('{"stances": {"subject": "southpaw", "opponent": null}}', encoding="utf-8")
+    assert label._saved_stance(p, "subject") == "southpaw" and label._saved_stance(p, "opponent") is None
+
+
+def test_evaluation_counts_found_punches_per_type(capsys):
+    from src.config import Config
+    from src.evaluate import Sequence, _print_types, score
+
+    labels = [(10, "left"), (50, "right"), (90, "left")]
+    s = Sequence("c", "a", "subject", 30.0, {}, labels, 0, types={(10, "left"): "jab", (50, "right"): "rear_hook"})
+    r = score([s], Config(), found=[[(11, "left"), (50, "left")]])
+    assert r["a"]["by_type"] == {"jab": [1, 1], "rear_hook": [0, 1]}
+    _print_types(r)
+    assert "jab 1/1, rear hook 0/1" in capsys.readouterr().out

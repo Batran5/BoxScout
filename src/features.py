@@ -15,6 +15,7 @@ Per boxer, per hand, per frame:
   hidden     the hand is behind the boxer's own body (src/keypoints.py): its wrist is masked
 Per boxer, per frame: facing (+1 opponent is to the right in the image, -1 left), from box centres,
 and tilt_deg, the torso's angle from vertical (Guard down is left unset past cfg.event_max_tilt_deg).
+joints: both boxers' upper-body joints from this boxer's shoulder centre, x towards the Opponent (src/punch_model.py).
 Per frame: distance between hip centres, divided by the mean of the two Body scales.
 """
 
@@ -23,6 +24,7 @@ import math
 import numpy as np
 
 from src.keypoints import IDX, torso_vector
+from src.punch_model import OPP, OWN
 
 IDENTS = ("subject", "opponent")
 HANDS = ("left", "right")
@@ -83,6 +85,16 @@ def _targets(k) -> list[np.ndarray]:
     return out
 
 
+def _joints(k: np.ndarray, opp, facing: int | None, scale: float) -> dict | None:
+    ls, rs = k[IDX["left_shoulder"]], k[IDX["right_shoulder"]]
+    if facing is None or not (_ok(ls) and _ok(rs)):
+        return None
+    neck, unit = (ls + rs) / 2, np.array([facing, 1]) / scale
+    rel = lambda a, names: {} if a is None else {  # noqa: E731
+        j: np.round((a[IDX[j]] - neck) * unit, 3).tolist() for j in names if _ok(a[IDX[j]])}
+    return {"own": rel(k, OWN), "opp": rel(opp, OPP)}
+
+
 def build_features(pose_records: list[dict], boxer_frames: list[dict], scales: dict, cfg) -> list[dict]:
     """04_poses.jsonl records + 03_boxers frames -> 05_features.jsonl records."""
     from src.pose import kpts_from_record
@@ -108,6 +120,8 @@ def build_features(pose_records: list[dict], boxer_frames: list[dict], scales: d
             if tilt is None or tilt > cfg.event_max_tilt_deg:
                 for h in HANDS:
                     row[ident][h]["guard_down"] = None  # "below the nose" means nothing lying down
+            opp_ok = kp[other] is not None and rec[other]["reliable"]
+            row[ident]["joints"] = _joints(k, kp[other] if opp_ok else None, facing, scale)
             # where each wrist points, sideways from its shoulder, for the "towards the Opponent" check
             hip = _hip_centre(k)
             targets = _targets(kp[other])

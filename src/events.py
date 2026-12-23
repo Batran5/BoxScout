@@ -25,8 +25,13 @@ close on the Opponent (Approach below punch_filter_min_approach, or ending furth
 punch_filter_max_target_d). Without the Opponent's pose Approach is unknown and the Punch is kept.
 """
 
+import dataclasses
+from pathlib import Path
+
 import numpy as np
 
+from src import punch_model
+from src.guards import low_hands
 from src.features import HANDS, IDENTS, hand_series, opposite_drop, return_drop
 
 
@@ -216,7 +221,24 @@ def punches_for(s: dict[str, np.ndarray], fps: float, cfg) -> list[dict]:
         return detect_punches(s, fps, cfg)
     if cfg.punch_rule == "extension_approach":
         return filter_by_approach(detect_punches(s, fps, cfg), s, cfg)
-    raise ValueError(f"unknown punch_rule {cfg.punch_rule!r} (extension, approach or extension_approach)")
+    raise ValueError(f"unknown punch_rule {cfg.punch_rule!r} (extension, approach, extension_approach or model)")
+
+
+def model_windows(features: list[dict], series: dict[str, dict[str, dict]], ident: str, fps: float, cfg):
+    """What the trained model reads for one boxer: (windows per hand, the approach rule's Punches per hand)."""
+    rule_cfg = dataclasses.replace(cfg, punch_rule="approach")
+    rule = {h: punches_for(series[ident][h], fps, rule_cfg) for h in HANDS}
+    return punch_model.windows(features, series, ident, rule, fps), rule
+
+
+def detect_all(features: list[dict], series: dict[str, dict[str, dict]], ident: str, fps: float, cfg,
+               model=None) -> dict[str, list[dict]]:
+    """One boxer's Punches per hand with the configured rule. The trained model needs both boxers and both hands."""
+    if cfg.punch_rule != "model":
+        return {h: punches_for(series[ident][h], fps, cfg) for h in HANDS}
+    w, rule = model_windows(features, series, ident, fps, cfg)
+    scores = {h: model.scores(w[h], fps) for h in HANDS}
+    return punch_model.to_punches(punch_model.peaks(scores, model.cutoff, fps), scores, rule, fps)
 
 
 def lead_hand(stance: str | None) -> str | None:
@@ -230,28 +252,36 @@ def _round_of(t: float, rounds: list[dict]) -> int | None:
     return None
 
 
-def find_events(features: list[dict], fps: float, cfg, stance: str | dict | None, rounds: list[dict]) -> dict:
+def find_events(features: list[dict], fps: float, cfg, stance: str | dict | None, rounds: list[dict],
+                guards: dict | None = None) -> dict:
     """05_features records -> the 06_events.json body: Punches with Habits for both boxers, plus counts.
-    `stance` is one Stance for both boxers, or {"subject": .., "opponent": ..}."""
+    `stance` is one Stance for both boxers, or {"subject": .., "opponent": ..}; `guards` is the same dict of Guard
+    styles (src/guards.py). A Habit is None for a hand that is low by style: it isn't checked."""
     stances = dict(stance) if isinstance(stance, dict) else {i: stance for i in IDENTS}
-    out = {"stance": stances["subject"], "stances": stances, "fps": fps, "boxers": {}}
+    out = {"stance": stances["subject"], "stances": stances, "guards": {i: (guards or {}).get(i) for i in IDENTS},
+           "fps": fps, "boxers": {}}
+    model = punch_model.load(Path(cfg.model_path)) if cfg.punch_rule == "model" else None
+    both = {i: {h: hand_series(features, i, h) for h in HANDS} for i in IDENTS}
     for ident in IDENTS:
         lead = lead_hand(stances[ident])
-        series = {h: hand_series(features, ident, h) for h in HANDS}
+        low = low_hands(out["guards"][ident], lead)
+        series = both[ident]
+        found = detect_all(features, both, ident, fps, cfg, model)
         punches = []
         for hand in HANDS:
             other = "right" if hand == "left" else "left"
-            for p in punches_for(series[hand], fps, cfg):
+            for p in found[hand]:
                 t = p["peak"] / fps
                 d = features[p["peak"]].get("distance")
                 punches.append({
                     "hand": hand, "role": None if lead is None else ("lead" if hand == lead else "rear"),
                     "peak_s": round(t, 3), "round": _round_of(t, rounds), **p, "distance": d,
-                    "return_drop": return_drop(series[hand]["guard_down"], p, fps, cfg),
-                    "opposite_drop": opposite_drop(series[other]["guard_down"], p, fps, cfg),
+                    "return_drop": None if hand in low else return_drop(series[hand]["guard_down"], p, fps, cfg),
+                    "opposite_drop": None if other in low else opposite_drop(series[other]["guard_down"], p, fps, cfg),
                 })
         punches.sort(key=lambda e: e["peak"])
-        out["boxers"][ident] = {"punches": punches, "counts": count(punches, rounds)}
+        out["boxers"][ident] = {"punches": punches, "low_by_style": list(low),
+                                "counts": count(punches, rounds)}
     return out
 
 

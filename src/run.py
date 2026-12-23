@@ -8,6 +8,7 @@ Stages so far:
   pose    -> 04_poses.jsonl, 04_pose_summary.json, 04_pose_overlay.mp4  (RTMPose, Body scale, coverage)
   events  -> 05_features.jsonl, 06_events.json, 06_events.mp4  (Punches, Return/Opposite drop; --stance)
   report  -> 07_stats.json, evidence/<habit>_<hand>/NN.mp4  (rates + CIs, Flags, Evidence clips)
+  coach   -> 08_report.html, 08_report.mp4  (the coach's page; the video needs ffmpeg)
 A stage skips itself when its artifacts exist, unless --force is given or an earlier stage re-ran.
 """
 
@@ -19,12 +20,16 @@ import time
 from pathlib import Path
 
 from src.artifacts import ClipArtifacts
+from src.coach_report import write_report
+from src.guards import GUARDS
 from src.config import DET_MODELS, POSE_MODELS, Config
 from src.events import find_events
 from src.features import build_features
 from src.pose import analyse, estimate
+from src import punch_model
 from src.report import build_stats, write_evidence
 from src.render import draw_events, draw_frame_index, draw_identities, draw_poses, draw_tracks, event_annotations
+from src.stats import BY_STYLE
 from src.select_boxers import SelectParams, select
 from src.track import ByteTracker, summarize
 from src.video import VideoMeta, iter_frames, probe, video_writer
@@ -44,7 +49,9 @@ EVENTS = "06_events.json"
 EVENTS_VIDEO = "06_events.mp4"
 STATS = "07_stats.json"
 EVIDENCE_DIR = "evidence"
-REPORT_PARAMS = ("flag_", "stats_", "evidence_", "usual_")
+COACH_PAGE = "08_report.html"
+COACH_VIDEO = "08_report.mp4"
+REPORT_PARAMS = ("flag_", "stats_", "evidence_", "usual_", "style_")
 EVENT_PARAMS = ("punch_", "event_", "guard_", "habit_", "return_")
 
 
@@ -302,8 +309,13 @@ def event_params(cfg: Config) -> dict:
 
 
 def stage_events(art: ClipArtifacts, meta: dict, boxers: dict, pose_summary: dict, cfg: Config,
-                 stance: dict, force: bool) -> tuple[dict, bool]:
+                 stance: dict, force: bool, guards: dict | None = None) -> tuple[dict, bool]:
     key = {"pose": pose_summary["cache_key"], "stance": stance, "params": event_params(cfg)}
+    if guards and any(guards.values()):
+        key["guards"] = guards
+    model = punch_model.load(Path(cfg.model_path)) if cfg.punch_rule == "model" else None
+    if model is not None:
+        key["model"] = model.id
     if not force and art.exists(FEATURES, EVENTS, EVENTS_VIDEO):
         cached = art.read_json(EVENTS)
         if cached.get("cache_key") == key:
@@ -315,11 +327,14 @@ def stage_events(art: ClipArtifacts, meta: dict, boxers: dict, pose_summary: dic
     scales = {i: b["px"] for i, b in pose_summary["body_scale"].items()}
     features = build_features(poses, boxers["frames"], scales, cfg)
     _write_jsonl(art.path(FEATURES), features)
-    events = find_events(features, fps, cfg, stance, meta["rounds"])
+    events = find_events(features, fps, cfg, stance, meta["rounds"], guards)
     events["params"] = event_params(cfg)
     events["warnings"] = list(meta["protocol_warnings"])
     if stance["subject"] is None:
         events["warnings"].append("no_stance: Lead/Rear hand not set (pass --stance orthodox|southpaw)")
+    if model is not None and art.dir.name in {t["clip"] for t in model.trained_on}:
+        events["warnings"].append("trained_on_this_clip: the Punch model has seen this clip, so its Punches look better than "
+                                  "they would on new footage")
     events["cache_key"] = key
 
     ann = event_annotations(events, poses, fps, cfg.return_window_s)
@@ -366,13 +381,28 @@ def stage_report(art: ClipArtifacts, meta: dict, events: dict, pose_summary: dic
     for habit, hands in stats["boxers"]["subject"]["habits"].items():
         for hand, h in hands.items():
             p = h["pooled"]
+            if h["status"] == BY_STYLE:
+                print(f"[report] subject {habit} {hand}: not checked, {h['reason']}")
+                continue
             rate = "-" if p["rate"] is None else f"{p['rate']:.0%} [{p['ci95'][0]:.0%}, {p['ci95'][1]:.0%}]"
             role = f" ({h['role']})" if h["role"] else ""
             usual = "unknown" if h["usual"]["rate"] is None else f"{h['usual']['rate']:.0%}"
             print(f"[report] subject {habit} {hand}{role}: {p['yes']}/{p['n']} = {rate}, usually {usual} "
                   f"-> {h['status']}: {h['reason']}")
+    for ident, box in stats["boxers"].items():
+        for hand in box["ask_style"]:
+            print(f"[report] {ident}: the {hand} hand is Guard down {box['guard_down_share'][hand]:.0%} of the time. If that "
+                  f"is their style, re-run with --{'opponent-' if ident == 'opponent' else ''}guard")
     print(f"[report] {len(stats['flags'])} Flags, {n_clips} Evidence clips -> {art.path(STATS)}")
     return stats, True
+
+
+def stage_coach(art: ClipArtifacts, meta: dict, events: dict, stats: dict):
+    """The page is cheap, so it is always rewritten; its video only when the events changed."""
+    page = art.path(COACH_PAGE)
+    if not write_report(events, stats, meta, art.clip.stem, art.path(EVENTS_VIDEO), page, art.path(COACH_VIDEO)):
+        print("[coach] warning: ffmpeg not found, so the page has no video")
+    print(f"[coach] open in a browser: {page}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -386,12 +416,18 @@ def main(argv: list[str] | None = None) -> int:
                     help="the Subject's Stance, for Lead/Rear hand (orthodox = left hand leads)")
     ap.add_argument("--opponent-stance", choices=("orthodox", "southpaw"),
                     help="the Opponent's Stance (default: the same as --stance)")
+    ap.add_argument("--guard", choices=list(GUARDS),
+                    help="the Subject's Guard style; a hand it keeps low on purpose is never called dropped: "
+                         + "; ".join(f"{k} = {g.about}" for k, g in GUARDS.items()))
+    ap.add_argument("--opponent-guard", choices=list(GUARDS), help="the Opponent's Guard style (default: not given)")
     ap.add_argument("--rounds", help="e.g. 0:00-3:00,4:00-7:00 (default: whole clip is round 1)")
     ap.add_argument("--outputs", type=Path, default=Path("outputs"))
     ap.add_argument("--det", choices=sorted(DET_MODELS), default=Config.det_model,
                     help="person detector size: tiny (fast, default) or m (more accurate, ~7x slower on CPU)")
     ap.add_argument("--pose", choices=sorted(POSE_MODELS), default=Config.pose_model,
                     help="RTMPose size: s (fast), m (default) or x (most accurate, slow on CPU)")
+    ap.add_argument("--punch-rule", choices=("approach", "model"), default=Config.punch_rule,
+                    help="how Punches are found: approach (default) or model (trained; see src.punch_model)")
     ap.add_argument("--device", default="cpu", help="cpu or cuda (cuda needs the [gpu] extra)")
     ap.add_argument("--force", action="store_true", help="recompute stages even if artifacts exist")
     args = ap.parse_args(argv)
@@ -400,12 +436,17 @@ def main(argv: list[str] | None = None) -> int:
         ap.error(f"clip not found: {args.clip}")
     if (args.subject is None) != (args.opponent is None):
         ap.error("give both --subject and --opponent, or neither")
+    for who, guard, stance in (("", args.guard, args.stance),
+                               ("opponent-", args.opponent_guard, args.opponent_stance or args.stance)):
+        if guard and stance is None:
+            ap.error(f"--{who}guard needs --{who}stance, to know which hand leads")
     if args.at and args.subject is None:
         ap.error("--at needs --subject and --opponent")
 
     art = ClipArtifacts(args.clip, args.outputs)
     try:
-        cfg = dataclasses.replace(Config(), det_model=args.det, pose_model=args.pose)
+        cfg = dataclasses.replace(Config(), det_model=args.det, pose_model=args.pose,
+                                  punch_rule=args.punch_rule)
         meta, ran = stage_ingest(art, args.rounds, cfg, args.force)
         detections, ran = stage_detect(art, meta, cfg, args.device, args.force or ran)
         tracks, ran = stage_track(art, meta, detections, cfg, args.force or ran)
@@ -416,8 +457,10 @@ def main(argv: list[str] | None = None) -> int:
             boxers, ran = stage_select(art, meta, tracks, args.subject, args.opponent, args.at, args.force or ran)
             pose_summary, ran = stage_pose(art, meta, boxers, cfg, args.device, args.force or ran)
             stances = {"subject": args.stance, "opponent": args.opponent_stance or args.stance}
-            events, ran = stage_events(art, meta, boxers, pose_summary, cfg, stances, args.force or ran)
-            stage_report(art, meta, events, pose_summary, cfg, args.force or ran)
+            events, ran = stage_events(art, meta, boxers, pose_summary, cfg, stances, args.force or ran,
+                                       {"subject": args.guard, "opponent": args.opponent_guard})
+            stats, _ = stage_report(art, meta, events, pose_summary, cfg, args.force or ran)
+            stage_coach(art, meta, events, stats)
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2

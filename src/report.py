@@ -16,7 +16,8 @@ from pathlib import Path
 import numpy as np
 
 from src.features import HANDS, IDENTS, hand_series
-from src.stats import FLAGGED, block_bootstrap_mean, flag_status, habit_rate, rise_over_usual
+from src.guards import dropping_hand
+from src.stats import BY_STYLE, FLAGGED, block_bootstrap_mean, flag_status, habit_rate, rise_over_usual
 from src.usual import usual_rates
 from src.video import cut_clip
 
@@ -51,7 +52,8 @@ def build_stats(meta: dict, events: dict, features: list[dict], pose_summary: di
     warnings = list(meta["protocol_warnings"])
     n = len(features)
     block = max(1, round(cfg.stats_block_s * fps))
-    out = {"stance": events.get("stance"), "stances": events.get("stances"), "protocol_warnings": warnings,
+    out = {"stance": events.get("stance"), "stances": events.get("stances"), "guards": events.get("guards"),
+           "protocol_warnings": warnings,
            "gates": {"flag_min_n": cfg.flag_min_n, "flag_min_lower": cfg.flag_min_lower,
                      "flag_min_coverage": cfg.flag_min_coverage},
            "boxers": {}, "flags": []}
@@ -60,7 +62,13 @@ def build_stats(meta: dict, events: dict, features: list[dict], pose_summary: di
         cov = pose_summary["coverage"][ident]["pooled"]
         series = {h: hand_series(features, ident, h) for h in HANDS}
         usual = usual_rates(punches, series, rounds, fps, cfg)
-        box = {"habits": {}, "guard_height": {}, "punches": {}}
+        low = events["boxers"][ident].get("low_by_style", [])
+        down = {h: series[h]["guard_down"][~np.isnan(series[h]["guard_down"])] for h in HANDS}
+        box = {"habits": {}, "guard_height": {}, "punches": {}, "low_by_style": low,
+               "guard_down_share": {h: round(float(d.mean()), 3) if len(d) else None for h, d in down.items()}}
+        # a hand that is low most of the time may be the boxer's style: say so, but never decide it
+        box["ask_style"] = [h for h in HANDS if not (events.get("guards") or {}).get(ident)
+                            and (box["guard_down_share"][h] or 0) >= cfg.style_hint_share]
         for hand in HANDS:
             mine = [p for p in punches if p["hand"] == hand]
             role = mine[0]["role"] if mine else None
@@ -75,7 +83,9 @@ def build_stats(meta: dict, events: dict, features: list[dict], pose_summary: di
                          "rounds": [{"round": r["round"],
                                      **habit_rate([p[habit] for p in mine if p["round"] == r["round"]])}
                                     for r in rounds]}
-                if ident == "subject":
+                if dropping_hand(habit, hand) in low:
+                    entry.update({"status": BY_STYLE, "reason": "this hand is low by style, so it isn't checked"})
+                elif ident == "subject":
                     coverage = min((cov[h]["of_frames"] for h in habit_hands(habit, hand)), default=None)
                     status, reason = flag_status(pooled, rise, coverage, warnings, cfg)
                     entry.update({"coverage": coverage, "status": status, "reason": reason})

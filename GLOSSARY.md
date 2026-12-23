@@ -18,11 +18,19 @@ _Avoid_: Boxer B, sparring partner, enemy
 Which side a boxer leads with: orthodox (left foot and hand forward) or southpaw (right forward). It is given for each boxer in each clip, never guessed; the Subject and Opponent can differ.
 _Avoid_: Guard side, footing
 
+**Guard style**:
+How a boxer holds their hands on purpose: for example basic guard, high guard, lead hand low or half guard (the popular Philly shell). It is given for each boxer in each clip, never guessed. A hand the style carries low is low by style: that is form, not a drop.
+_Avoid_: Fighting style, boxing style (these also cover footwork and tactics)
+
 ### Actions
 
 **Punch**:
 A thrown attempt: one glove closes on the Opponent's head or torso and moves off again, whether or not it lands. When the hand is hidden, the punching shoulder swinging towards the Opponent and back stands in for the glove.
 _Avoid_: Strike, hit, shot (these suggest it connected)
+
+**Punch type**:
+Which basic punch it is: jab, rear straight, lead hook, rear hook, lead uppercut, rear uppercut or overhand. It comes only from hand labels. A named variant (shovel hook, bolo) takes the type of the basic punch it is closest to.
+_Avoid_: Technique, shot; cross (some manuals mean a hook by it)
 
 **Approach**:
 How much closer a glove gets to the Opponent (their head or torso, whichever it ends nearer) during a Punch, measured in Body scales.
@@ -41,11 +49,11 @@ A hand dropped away from the face: its wrist is more than 0.7 Body scales below 
 _Avoid_: Hands low, dropped guard (when used loosely)
 
 **Return drop**:
-The punching hand is still Guard down shortly after the Punch comes back.
+The punching hand is still Guard down shortly after the Punch comes back. Not checked for a hand that is low by style.
 _Avoid_: Lazy return, hand drop (ambiguous)
 
 **Opposite drop**:
-The non-punching hand goes Guard down while the Punch is being thrown.
+The non-punching hand goes Guard down while the Punch is being thrown. Not checked for a hand that is low by style.
 _Avoid_: Hand drop (ambiguous), open guard
 
 ### Findings
@@ -89,5 +97,5 @@ The filming conditions v0 footage must meet: a fixed camera, side-on to the acti
 _Avoid_: Recording guidelines, setup
 
 **Evaluation set**:
-Clips whose Punches were labelled by hand, used only to measure and tune detection, and split by boxer.
+Clips whose Punches were labelled by hand, used to measure, tune and train detection. Always split by boxer: a boxer used to tune or train never counts as a test of it.
 _Avoid_: Test data, ground truth set, training data

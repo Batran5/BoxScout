@@ -48,11 +48,13 @@ class Config:
     hidden_min_back: float = 0.2  # back to the camera: shoulders this far apart, in torso lengths, right one on the right
     hidden_max_side: float = 1.3  # and the wrist within this many torso half-widths of the torso's midline
 
-    # Punch detection (src/events.py). Two rules (docs/plan-v0.md, 2026-12-09 grilling):
+    # Punch detection (src/events.py). The rules (docs/plan-v0.md, 2026-12-09 grilling):
     #   "extension": the arm lengthens (shoulder-to-wrist distance, Body scales)
     #   "approach":  the glove closes on the Opponent's head or torso (Approach, Body scales)
     #   "extension_approach": the extension rule, keeping only Punches whose glove closes on the Opponent
+    #   "model":     a small trained model plus the approach rule (src/punch_model.py, ADR 0005). Off by default
     punch_rule: str = "approach"  # ADR 0002
+    model_path: str = "data/models/punch_model.npz"  # "model" only; made by python -m src.punch_model
     # Extension = shoulder-to-wrist distance in Body scales.
     # Tune these on one boxer's Evaluation-set labels, report on another (python -m src.evaluate --tune).
     punch_min_peak_ext: float = 0.8  # arm must reach at least this far out (guard sits around 0.4-0.6)
@@ -99,6 +101,7 @@ class Config:
     usual_step_s: float = 0.25  # try a moment this often
     usual_min_windows: int = 10  # fewer known answers than this -> Usual rate unknown for that Punch
     usual_block_s: float = 10.0  # Punches in the same block are resampled together for the rise's CI
+    style_hint_share: float = 0.6  # no Guard style given and a hand Guard down this much: ask whether it is their style
     stats_block_s: float = 1.0  # block length of the bootstrap for means (frames are correlated)
     stats_n_boot: int = 1000
     evidence_pad_s: float = 1.5  # Evidence clip: this long before the Punch starts and after it ends
